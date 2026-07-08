@@ -23,6 +23,13 @@ ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 ENV PORT=3000
 ENV HOSTNAME=0.0.0.0
+# The standalone server runs `node server.js` and needs no package manager.
+# Remove the base image's global npm/yarn/corepack: it slims the image and drops
+# their bundled-dependency CVEs (picomatch CVE-2026-33671, sigstore CVE-2026-48815)
+# which live under /usr/local/lib/node_modules/npm and would otherwise fail the
+# Trivy fixable-CRITICAL/HIGH gate even though our app never uses them.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
+      /usr/local/bin/corepack /opt/yarn-v* /usr/local/bin/yarn /usr/local/bin/yarnpkg
 # Next.js standalone server bundle + static assets + public dir.
 COPY --from=build /app/.next/standalone ./
 COPY --from=build /app/.next/static ./.next/static
