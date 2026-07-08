@@ -125,7 +125,7 @@ describe("StealthHumanizer CLI", () => {
     assertSuccess(result);
     assert.match(result.stdout, /Provider\s+Free\s+Env var\s+Default model\s+Name/);
     assert.match(result.stdout, /gemini\s+yes\s+GEMINI_API_KEY\s+gemini-2\.5-flash/);
-    assert.match(result.stdout, /openai\s+no\s+OPENAI_API_KEY\s+gpt-4o/);
+    assert.match(result.stdout, /openai\s+yes\s+OPENAI_API_KEY\s+gemini-flash-lite\s+Homelab LiteLLM \(Gemini Flash Lite\)/);
     assert.match(result.stdout, /claude-code\s+yes\s+\(cli\)/);
     assert.match(result.stdout, /codex\s+yes\s+\(cli\)/);
     assert.equal(result.stderr, "");
@@ -143,7 +143,9 @@ describe("StealthHumanizer CLI", () => {
     assert.equal(gemini.env, "GEMINI_API_KEY");
     assert.equal(gemini.free, true);
     assert.equal(gemini.defaultModel, "gemini-2.5-flash");
-    assert.equal(openai.free, false);
+    assert.equal(openai.free, true);
+    assert.equal(openai.defaultModel, "gemini-flash-lite");
+    assert.equal(openai.name, "Homelab LiteLLM (Gemini Flash Lite)");
     assert.equal(Object.hasOwn(gemini, "getApiKeyUrl"), true);
     assert.equal(claudeCode.cliOnly, true);
     assert.equal(claudeCode.env, null);
