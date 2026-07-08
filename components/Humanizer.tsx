@@ -17,6 +17,7 @@ import { WEB_PROVIDERS as PROVIDERS } from '@/lib/providers';
 import { assessSemanticFidelity } from '@/lib/semantic-fidelity';
 import { localHumanizeText } from '@/lib/local-humanizer';
 import { BASE_PATH } from '@/lib/base-path';
+import { useAllowByo } from '@/lib/use-allow-byo';
 import { addCostEntry } from '@/lib/cost-tracker';
 import { addObservabilityEvent, estimateRunCost } from '@/lib/observability';
 import { saveHumanizationVersion } from '@/lib/version-history';
@@ -120,11 +121,11 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
   const [enableChain, setEnableChain] = useState(false);
   const [selectedChainModels, setSelectedChainModels] = useState<string[]>([]);
   const [pipelineStep, setPipelineStep] = useState('');
-  // Default provider on the public Vercel deployment is "Rudra's Free Usage
-  // Model" — pre-configured, no API key needed. Self-hosters can override via
-  // NEXT_PUBLIC_DEFAULT_PROVIDER (e.g. "gemini", "ollama").
+  // Default provider is the homelab LiteLLM proxy ("openai" id → Gemini Flash
+  // Lite) — pre-configured, no API key needed. Override via
+  // NEXT_PUBLIC_DEFAULT_PROVIDER (e.g. "vllm" for Claude Haiku).
   const DEFAULT_PROVIDER: ModelProvider =
-    ((process.env.NEXT_PUBLIC_DEFAULT_PROVIDER as ModelProvider | undefined) || 'rudra-free');
+    ((process.env.NEXT_PUBLIC_DEFAULT_PROVIDER as ModelProvider | undefined) || 'openai');
   const [preferredModel, setPreferredModel] = useState<ModelProvider>(DEFAULT_PROVIDER);
   const [intensity, setIntensity] = useState<Intensity>('medium');
 
@@ -139,6 +140,12 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
 
   // Roadmap features
   const [privacyMode, setPrivacyMode] = useState(false);
+
+  // Mode-aware client (locked demo vs BYO eval) — see lib/use-allow-byo.ts.
+  const allowByo = useAllowByo();
+  const visibleProviders = allowByo
+    ? PROVIDERS
+    : PROVIDERS.filter(p => ['openai', 'vllm'].includes(p.id));
 
   const wordCount = countWords(inputText);
   const hasAnyApiKey = Object.values(getApiKeys()).some(v => v && v.trim().length > 0);
@@ -167,34 +174,27 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
     return () => window.removeEventListener('keydown', handler);
   }, [inputText, result]);
 
-  // Local inference providers (Ollama, LM Studio, vLLM) need no API key — they
-  // run on the server's loopback — so they can be selected and used even before
-  // the user has entered any key. This makes a self-hosted deployment zero-config.
+  // Pre-configured providers need no client API key — the server injects the key
+  // from env (homelab LiteLLM: "openai" → Gemini Flash Lite, "vllm" → Claude
+  // Haiku). They can be selected and used before any key is entered.
   const getApiCredentials = () => {
     const keys = Object.fromEntries(
       Object.entries(getApiKeys()).map(([provider, key]) => [provider, key?.trim()])
     ) as Record<string, string | undefined>;
-    const localProviders: ModelProvider[] = ['ollama', 'lm-studio', 'vllm'];
+    const noKeyProviders: ModelProvider[] = ['openai', 'vllm', 'ollama', 'lm-studio'];
     const hasKey = (id: string) => !!keys[id]?.trim();
     let providerId: ModelProvider;
-    // "Rudra's Free Usage Model" needs no client API key — the server uses
-    // a preconfigured env var. Always allow it as a valid pick.
-    if (preferredModel === 'rudra-free') {
-      providerId = 'rudra-free';
-    } else if (hasKey(preferredModel)) {
+    if (noKeyProviders.includes(preferredModel)) {
       providerId = preferredModel;
-    } else if (localProviders.includes(preferredModel)) {
+    } else if (hasKey(preferredModel)) {
       providerId = preferredModel;
     } else {
       providerId = (Object.keys(keys).find(k => hasKey(k)) || DEFAULT_PROVIDER) as ModelProvider;
     }
     const apiKey =
-      keys[providerId]?.trim() ||
-      (providerId === 'rudra-free'
+      noKeyProviders.includes(providerId)
         ? 'pre-configured'
-        : localProviders.includes(providerId)
-          ? (PROVIDERS.find(p => p.id === providerId)?.placeholder || 'ollama')
-          : undefined);
+        : keys[providerId]?.trim() || undefined;
     return { providerId, apiKey };
   };
 
@@ -253,7 +253,7 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
     }
 
     const { providerId, apiKey } = getApiCredentials();
-    if (!apiKey && providerId !== 'rudra-free') { showToast('warning', 'Please add an API key in Settings first, pick Rudra’s Free Usage Model, or enable Privacy Mode for an offline local rewrite.'); return; }
+    if (!apiKey) { showToast('warning', 'Please add an API key in Settings first, or pick a pre-configured homelab provider.'); return; }
 
     setLoading(true);
     setResult(null);
@@ -799,7 +799,7 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
                   </label>
                   <select value={preferredModel} onChange={e => setPreferredModel(e.target.value as ModelProvider)}
                     className="w-full px-3 py-2 bg-dark-800 border border-dark-700/50 rounded-lg text-white text-sm focus:outline-none focus:ring-2 focus:ring-accent-500/50">
-                    {PROVIDERS.map(p => <option key={p.id} value={p.id}>{p.name}{p.free ? ' (Free)' : ''}</option>)}
+                    {visibleProviders.map(p => <option key={p.id} value={p.id}>{p.name}{p.free ? ' (Free)' : ''}</option>)}
                   </select>
                 </div>
               </div>
@@ -833,70 +833,77 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
                   </button>
                 </div>
 
-                {/* Multi-Model Chain Toggle */}
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-sm text-dark-200">Multi-Model Chain</p>
-                    <p className="text-xs text-dark-500">Pass text through multiple AI models to mix fingerprints</p>
-                  </div>
-                  <button
-                    onClick={() => {
-                      const newVal = !enableChain;
-                      setEnableChain(newVal);
-                      // Default to free models when enabling
-                      if (newVal && selectedChainModels.length === 0) {
-                        setSelectedChainModels(['gemini', 'groq']);
-                      }
-                    }}
-                    className={`relative w-11 h-6 rounded-full transition-colors ${enableChain ? 'bg-accent-500' : 'bg-dark-600'}`}
-                  >
-                    <span className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white transition-transform ${enableChain ? 'translate-x-5' : ''}`} />
-                  </button>
-                </div>
-
-                {/* Chain Model Selection */}
-                {enableChain && (
-                  <div className="space-y-2 animate-fade-in">
-                    <p className="text-xs text-dark-400">Select models to chain through (requires API keys in Settings):</p>
-                    <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-                      {PROVIDERS.filter(p => p.free).map(p => (
-                        <label key={p.id} className={`flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer transition-colors text-xs ${
-                          selectedChainModels.includes(p.id)
-                            ? 'bg-accent-500/20 border border-accent-500/50 text-accent-300'
-                            : 'bg-dark-700/30 border border-dark-700/30 text-dark-400 hover:text-dark-200'
-                        }`}>
-                          <input
-                            type="checkbox"
-                            checked={selectedChainModels.includes(p.id)}
-                            onChange={e => {
-                              if (e.target.checked) {
-                                setSelectedChainModels(prev => [...prev, p.id]);
-                              } else {
-                                setSelectedChainModels(prev => prev.filter(id => id !== p.id));
-                              }
-                            }}
-                            className="accent-accent-500"
-                          />
-                          <span className="truncate">{p.name}</span>
-                          {p.free && <span className="text-green-400 text-[10px]">FREE</span>}
-                        </label>
-                      ))}
+                {/* Multi-Model Chain — BYO-only. In locked mode the server always
+                    forces an empty chain, so the UI must not offer a toggle that
+                    silently does nothing (or prompts for provider keys). */}
+                {allowByo && (
+                  <>
+                    {/* Multi-Model Chain Toggle */}
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="text-sm text-dark-200">Multi-Model Chain</p>
+                        <p className="text-xs text-dark-500">Pass text through multiple AI models to mix fingerprints</p>
+                      </div>
+                      <button
+                        onClick={() => {
+                          const newVal = !enableChain;
+                          setEnableChain(newVal);
+                          // Default to free models when enabling
+                          if (newVal && selectedChainModels.length === 0) {
+                            setSelectedChainModels(['gemini', 'groq']);
+                          }
+                        }}
+                        className={`relative w-11 h-6 rounded-full transition-colors ${enableChain ? 'bg-accent-500' : 'bg-dark-600'}`}
+                      >
+                        <span className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white transition-transform ${enableChain ? 'translate-x-5' : ''}`} />
+                      </button>
                     </div>
-                    {selectedChainModels.length > 0 && (
-                      <div className="flex items-center gap-1 text-xs text-dark-400">
-                        <span>Pipeline: LLM Rewrite → Post-Process →</span>
-                        {selectedChainModels.map((id, i) => {
-                          const p = PROVIDERS.find(pr => pr.id === id);
-                          return (
-                            <span key={id}>
-                              {i > 0 ? ' → ' : ''}{p?.name || id}
-                            </span>
-                          );
-                        })}
-                        <span>→ Polish</span>
+
+                    {/* Chain Model Selection */}
+                    {enableChain && (
+                      <div className="space-y-2 animate-fade-in">
+                        <p className="text-xs text-dark-400">Select models to chain through (requires API keys in Settings):</p>
+                        <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+                          {PROVIDERS.filter(p => p.free).map(p => (
+                            <label key={p.id} className={`flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer transition-colors text-xs ${
+                              selectedChainModels.includes(p.id)
+                                ? 'bg-accent-500/20 border border-accent-500/50 text-accent-300'
+                                : 'bg-dark-700/30 border border-dark-700/30 text-dark-400 hover:text-dark-200'
+                            }`}>
+                              <input
+                                type="checkbox"
+                                checked={selectedChainModels.includes(p.id)}
+                                onChange={e => {
+                                  if (e.target.checked) {
+                                    setSelectedChainModels(prev => [...prev, p.id]);
+                                  } else {
+                                    setSelectedChainModels(prev => prev.filter(id => id !== p.id));
+                                  }
+                                }}
+                                className="accent-accent-500"
+                              />
+                              <span className="truncate">{p.name}</span>
+                              {p.free && <span className="text-green-400 text-[10px]">FREE</span>}
+                            </label>
+                          ))}
+                        </div>
+                        {selectedChainModels.length > 0 && (
+                          <div className="flex items-center gap-1 text-xs text-dark-400">
+                            <span>Pipeline: LLM Rewrite → Post-Process →</span>
+                            {selectedChainModels.map((id, i) => {
+                              const p = PROVIDERS.find(pr => pr.id === id);
+                              return (
+                                <span key={id}>
+                                  {i > 0 ? ' → ' : ''}{p?.name || id}
+                                </span>
+                              );
+                            })}
+                            <span>→ Polish</span>
+                          </div>
+                        )}
                       </div>
                     )}
-                  </div>
+                  </>
                 )}
 
                 {/* Pipeline Visual */}

@@ -1,7 +1,7 @@
 import type { MetadataRoute } from 'next';
 
 export default function robots(): MetadataRoute.Robots {
-  const baseUrl = 'https://stealthhumanizer.vercel.app';
+  const baseUrl = 'https://humanizer.wrightfamily.org';
   return {
     rules: [
       {

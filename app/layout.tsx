@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import './globals.css';
 
-const SITE_URL = 'https://stealthhumanizer.vercel.app';
+const SITE_URL = 'https://humanizer.wrightfamily.org';
 
 export const metadata: Metadata = {
   title: 'StealthHumanizer — Free AI Text Humanizer | Bypass GPTZero & Turnitin | 35 Providers',

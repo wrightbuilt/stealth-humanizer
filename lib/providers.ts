@@ -28,11 +28,24 @@ const ALLOWED_HOSTS = new Set([
 // provides for remote providers.
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '0.0.0.0', '[::1]', '::1']);
 
+// In-cluster services (our LiteLLM proxy) are reachable only inside the k8s pod
+// network via a ClusterIP service DNS name that never resolves outside the
+// cluster. That carries the same "cannot reach an external network" property as
+// loopback, so allowing plain http for these specific hosts does not weaken the
+// SSRF protection the HTTPS + allowlist rule gives remote providers.
+const HTTP_ALLOWED_HOSTS = new Set(['litellm.ai-proxy.svc.cluster.local']);
+
 function sanitizeUrl(input: string): string {
   const parsed = new URL(input);
   if (LOOPBACK_HOSTS.has(parsed.hostname)) {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       throw new Error(`Loopback URL must be http or https, got: ${parsed.protocol}`);
+    }
+    return parsed.href;
+  }
+  if (HTTP_ALLOWED_HOSTS.has(parsed.hostname)) {
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error(`In-cluster URL must be http or https, got: ${parsed.protocol}`);
     }
     return parsed.href;
   }
@@ -141,15 +154,15 @@ export const PROVIDERS: Provider[] = [
   },
   {
     id: 'openai',
-    name: 'OpenAI GPT-4',
-    description: 'Industry-leading AI, excellent quality for complex texts',
-    free: false,
-    apiUrl: 'https://api.openai.com/v1/chat/completions',
-    getApiKeyUrl: 'https://platform.openai.com/api-keys',
+    name: 'Homelab LiteLLM (Gemini Flash Lite)',
+    description: 'Pre-configured homelab LiteLLM proxy — no API key needed. Routes to Gemini Flash Lite.',
+    free: true,
+    apiUrl: 'http://litellm.ai-proxy.svc.cluster.local:4000/v1/chat/completions',
+    getApiKeyUrl: '',
     docsUrl: 'https://platform.openai.com/docs',
-    defaultModel: 'gpt-4o',
-    models: ['gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo', 'gpt-3.5-turbo'],
-    placeholder: 'sk-...',
+    defaultModel: 'gemini-flash-lite',
+    models: ['gemini-flash-lite'],
+    placeholder: 'pre-configured',
   },
   {
     id: 'claude',
@@ -535,14 +548,14 @@ export const PROVIDERS: Provider[] = [
   },
   {
     id: 'vllm',
-    name: 'vLLM (Local/Self-hosted)',
-    description: 'Standard self-hosted vLLM or OpenAI-compatible instance (default: http://localhost:8000/v1).',
+    name: 'Homelab LiteLLM (Claude Haiku)',
+    description: 'Pre-configured homelab LiteLLM proxy — no API key needed. Routes to Claude Haiku.',
     free: true,
-    apiUrl: 'http://localhost:8000/v1/chat/completions',
-    getApiKeyUrl: 'http://localhost:8000',
-    defaultModel: 'default',
-    models: ['default'],
-    placeholder: 'vllm',
+    apiUrl: 'http://litellm.ai-proxy.svc.cluster.local:4000/v1/chat/completions',
+    getApiKeyUrl: '',
+    defaultModel: 'claude-haiku',
+    models: ['claude-haiku'],
+    placeholder: 'pre-configured',
   },
   {
     id: 'opencode-zen-anthropic',
@@ -997,7 +1010,7 @@ export async function generateWithProvider(
 
     case 'openai':
       return openAICompatibleGenerate(
-        'https://api.openai.com/v1/chat/completions',
+        'http://litellm.ai-proxy.svc.cluster.local:4000/v1/chat/completions',
         apiKey, systemPrompt, fullUserPrompt, model, options
       );
 
@@ -1164,7 +1177,7 @@ export async function generateWithProvider(
 
     case 'vllm':
       return openAICompatibleGenerate(
-        'http://localhost:8000/v1/chat/completions',
+        'http://litellm.ai-proxy.svc.cluster.local:4000/v1/chat/completions',
         apiKey || 'vllm', systemPrompt, fullUserPrompt, model, options
       );
 

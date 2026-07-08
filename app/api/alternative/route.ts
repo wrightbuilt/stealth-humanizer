@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { generateAlternatives } from '@/lib/server/providers-runtime';
-import { isCliOnlyProvider } from '@/lib/providers';
+import { resolveProvider } from '@/lib/server/resolve-provider';
 import { getSystemPrompt } from '@/lib/prompts';
 import { handleApiError } from '@/lib/api-response';
 import { checkRateLimit } from '@/lib/rate-limit';
@@ -23,9 +23,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, error: 'Request body too large.' }, { status: 413 });
     }
 
-    const { original, current, style, model, apiKey } = await request.json();
-    if (!original || !model || !apiKey) return NextResponse.json({ success: false, error: 'Missing fields' }, { status: 400 });
-    if (isCliOnlyProvider(model)) return NextResponse.json({ success: false, error: `Provider "${model}" is a local CLI runner and is not available over the web API. Use the stealthhumanizer CLI.` }, { status: 400 });
+    const body = await request.json();
+    const { original, current, style } = body;
+    const resolved = resolveProvider(body.model, body.apiKey);
+    if (!resolved.ok) return NextResponse.json({ success: false, error: resolved.error }, { status: resolved.status });
+    const { model, apiKey } = resolved;
+    if (!original) return NextResponse.json({ success: false, error: 'Missing fields' }, { status: 400 });
 
     const systemPrompt = getSystemPrompt(style);
     const alternatives = await generateAlternatives(model, apiKey, original, current, systemPrompt, 3);
