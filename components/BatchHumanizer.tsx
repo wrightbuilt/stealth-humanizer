@@ -6,6 +6,7 @@ import { getApiKeys } from '@/lib/storage';
 import { WEB_PROVIDERS as PROVIDERS } from '@/lib/providers';
 import { ModelProvider } from '@/lib/types';
 import { BASE_PATH } from '@/lib/base-path';
+import { useAllowByo } from '@/lib/use-allow-byo';
 
 interface BatchItem {
   id: string;
@@ -35,8 +36,14 @@ export default function BatchHumanizer({ showToast }: BatchHumanizerProps) {
   const [results, setResults] = useState<BatchResult[]>([]);
   const [loading, setLoading] = useState(false);
   const [itemStatuses, setItemStatuses] = useState<Record<string, ItemStatus>>({});
-  const [model, setModel] = useState<ModelProvider>(PROVIDERS[0]?.id ?? 'gemini');
+  const [model, setModel] = useState<ModelProvider>('openai');
   const [level, setLevel] = useState<'light' | 'medium' | 'aggressive' | 'ninja'>('medium');
+
+  // Mode-aware client (locked demo vs BYO eval) — see lib/use-allow-byo.ts.
+  const allowByo = useAllowByo();
+  const visibleProviders = allowByo
+    ? PROVIDERS
+    : PROVIDERS.filter(p => ['openai', 'vllm'].includes(p.id));
 
   const addItem = () => {
     if (items.length >= 20) { showToast('warning', 'Maximum 20 items allowed.'); return; }
@@ -73,9 +80,10 @@ export default function BatchHumanizer({ showToast }: BatchHumanizerProps) {
 
   const handleSubmit = async () => {
     const keys = getApiKeys();
-    const apiKey = keys[model];
+    const noKeyProviders = ['openai', 'vllm', 'ollama', 'lm-studio'];
+    const apiKey = noKeyProviders.includes(model) ? 'pre-configured' : keys[model];
     if (!apiKey) {
-      showToast('error', 'No API key found. Add one in Settings.');
+      showToast('error', 'No API key found for this provider. Add one in Settings, or pick a homelab provider.');
       return;
     }
 
@@ -154,9 +162,10 @@ export default function BatchHumanizer({ showToast }: BatchHumanizerProps) {
     }
 
     const keys = getApiKeys();
-    const apiKey = keys[model];
+    const noKeyProviders = ['openai', 'vllm', 'ollama', 'lm-studio'];
+    const apiKey = noKeyProviders.includes(model) ? 'pre-configured' : keys[model];
     if (!apiKey) {
-      showToast('error', 'No API key found. Add one in Settings.');
+      showToast('error', 'No API key found for this provider. Add one in Settings, or pick a homelab provider.');
       return;
     }
 
@@ -246,7 +255,7 @@ export default function BatchHumanizer({ showToast }: BatchHumanizerProps) {
             onChange={e => setModel(e.target.value as ModelProvider)}
             className="px-3 py-2 rounded-lg bg-dark-800 border border-dark-700/50 text-dark-200 text-sm focus:outline-none focus:ring-2 focus:ring-accent-500/50"
           >
-            {PROVIDERS.map(p => (
+            {visibleProviders.map(p => (
               <option key={p.id} value={p.id}>{p.name}</option>
             ))}
           </select>
