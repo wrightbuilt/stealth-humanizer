@@ -5,15 +5,21 @@ import { Settings as SettingsIcon, Key, Eye, EyeOff, ExternalLink, Shield, Check
 import { WEB_PROVIDERS as PROVIDERS, getProvider, testApiKey } from '@/lib/providers';
 import { getApiKeys, setApiKeys, clearApiKeys } from '@/lib/storage';
 import { ModelProvider } from '@/lib/types';
+import { useAllowByo } from '@/lib/use-allow-byo';
 
 interface SettingsProps {
   showToast: (type: 'success' | 'error' | 'info' | 'warning', message: string) => void;
 }
 
+// The two homelab LiteLLM proxy providers — the only providers selectable in
+// locked mode (see lib/use-allow-byo.ts). BYO mode restores the full catalog.
+const HOMELAB_PROVIDER_IDS = ['openai', 'vllm'];
+
 export default function Settings({ showToast }: SettingsProps) {
+  const allowByo = useAllowByo();
   const [keys, setKeys] = useState<Record<string, string | undefined>>({});
   const [showKeys, setShowKeys] = useState<Record<string, boolean>>({});
-  const [selectedProvider, setSelectedProvider] = useState<string>('gemini');
+  const [selectedProvider, setSelectedProvider] = useState<string>('openai');
   const [testing, setTesting] = useState<string | null>(null);
   const [quickKey, setQuickKey] = useState('');
   const [quickTesting, setQuickTesting] = useState(false);
@@ -103,8 +109,11 @@ export default function Settings({ showToast }: SettingsProps) {
     showToast('success', `${validCount}/${entries.length} key(s) valid`);
   };
 
-  const freeProviders = PROVIDERS.filter(p => p.free);
-  const paidProviders = PROVIDERS.filter(p => !p.free);
+  // Locked mode only ever offers the two homelab LiteLLM proxy entries — no
+  // external provider, and therefore no key, is ever selectable.
+  const visibleProviders = allowByo ? PROVIDERS : PROVIDERS.filter(p => HOMELAB_PROVIDER_IDS.includes(p.id));
+  const freeProviders = visibleProviders.filter(p => p.free);
+  const paidProviders = visibleProviders.filter(p => !p.free);
 
   return (
     <div className="space-y-6 animate-fade-in max-w-4xl mx-auto">
@@ -112,61 +121,64 @@ export default function Settings({ showToast }: SettingsProps) {
         <h2 className="text-2xl font-bold text-white flex items-center gap-2">
           <SettingsIcon className="w-6 h-6 text-accent-400" /> Settings
         </h2>
-        <p className="text-dark-400 mt-1">Configure API keys — stored locally in your browser only</p>
+        <p className="text-dark-400 mt-1">Choose your AI provider and manage settings</p>
       </div>
 
       <div className="bg-dark-800/50 border border-dark-700/50 rounded-xl p-4 flex items-start gap-3">
         <Shield className="w-5 h-5 text-accent-400 flex-shrink-0 mt-0.5" />
         <div>
-          <p className="text-sm text-dark-200">Your API keys are stored <strong>only in your browser&apos;s localStorage</strong>.</p>
-          <p className="text-xs text-dark-400 mt-1">They never leave your device. Text goes directly to the AI provider you choose.</p>
+          <p className="text-sm text-dark-200">
+            In the default (locked) mode this deployment routes all rewriting through the homelab LiteLLM proxy under managed keys — no API key needed. Enable BYO mode to use your own provider keys.
+          </p>
         </div>
       </div>
 
-      {/* Quick Setup */}
-      <div className="bg-gradient-to-br from-accent-500/10 to-accent-600/5 border border-accent-500/30 rounded-xl p-5">
-        <div className="flex items-center gap-2 mb-3">
-          <Zap className="w-5 h-5 text-accent-400" />
-          <h3 className="text-lg font-medium text-white">Quick Setup</h3>
-          <span className="px-2 py-0.5 rounded-full bg-accent-500/20 text-accent-400 text-xs font-medium">Fastest way to start</span>
-        </div>
-        <p className="text-sm text-dark-300 mb-3">Get started in 30 seconds with a free Gemini API key:</p>
-        <div className="flex gap-2">
-          <input type="password" value={quickKey} onChange={e => { setQuickKey(e.target.value); setQuickStatus('idle'); }}
-            placeholder="Paste your Gemini API key here..."
-            className="flex-1 px-4 py-2.5 bg-dark-900/50 border border-dark-700/50 rounded-lg text-white placeholder-dark-500 text-sm focus:outline-none focus:ring-2 focus:ring-accent-500/50" />
-          <button onClick={handleQuickSetup} disabled={quickTesting}
-            className="px-5 py-2.5 rounded-lg bg-accent-500 text-white font-medium text-sm hover:bg-accent-600 transition-colors disabled:opacity-50">
-            {quickTesting ? 'Verifying...' : 'Save & Verify'}
-          </button>
-        </div>
-        {quickStatus === 'valid' && <p className="text-xs text-green-400 mt-2">Key verified and saved! You can start humanizing now.</p>}
-        {quickStatus === 'invalid' && <p className="text-xs text-red-400 mt-2">Invalid key. <a href="https://aistudio.google.com/apikey" target="_blank" className="underline">Get one here</a>.</p>}
-        <div className="flex items-center gap-3 mt-3">
-          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer"
-            className="text-xs text-accent-400 hover:underline flex items-center gap-1">
-            <ExternalLink className="w-3 h-3" /> Get free Gemini key
-          </a>
-          {Object.values(keys).some(v => v && v.trim().length > 0) && (
-            <button onClick={handleTestAll} className="text-xs text-dark-400 hover:text-white flex items-center gap-1 transition-colors">
-              <RotateCcw className="w-3 h-3" /> Test all saved keys
+      {/* Quick Setup — Gemini BYO key onboarding, BYO mode only */}
+      {allowByo && (
+        <div className="bg-gradient-to-br from-accent-500/10 to-accent-600/5 border border-accent-500/30 rounded-xl p-5">
+          <div className="flex items-center gap-2 mb-3">
+            <Zap className="w-5 h-5 text-accent-400" />
+            <h3 className="text-lg font-medium text-white">Quick Setup</h3>
+            <span className="px-2 py-0.5 rounded-full bg-accent-500/20 text-accent-400 text-xs font-medium">Fastest way to start</span>
+          </div>
+          <p className="text-sm text-dark-300 mb-3">Get started in 30 seconds with a free Gemini API key:</p>
+          <div className="flex gap-2">
+            <input type="password" value={quickKey} onChange={e => { setQuickKey(e.target.value); setQuickStatus('idle'); }}
+              placeholder="Paste your Gemini API key here..."
+              className="flex-1 px-4 py-2.5 bg-dark-900/50 border border-dark-700/50 rounded-lg text-white placeholder-dark-500 text-sm focus:outline-none focus:ring-2 focus:ring-accent-500/50" />
+            <button onClick={handleQuickSetup} disabled={quickTesting}
+              className="px-5 py-2.5 rounded-lg bg-accent-500 text-white font-medium text-sm hover:bg-accent-600 transition-colors disabled:opacity-50">
+              {quickTesting ? 'Verifying...' : 'Save & Verify'}
             </button>
+          </div>
+          {quickStatus === 'valid' && <p className="text-xs text-green-400 mt-2">Key verified and saved! You can start humanizing now.</p>}
+          {quickStatus === 'invalid' && <p className="text-xs text-red-400 mt-2">Invalid key. <a href="https://aistudio.google.com/apikey" target="_blank" className="underline">Get one here</a>.</p>}
+          <div className="flex items-center gap-3 mt-3">
+            <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer"
+              className="text-xs text-accent-400 hover:underline flex items-center gap-1">
+              <ExternalLink className="w-3 h-3" /> Get free Gemini key
+            </a>
+            {Object.values(keys).some(v => v && v.trim().length > 0) && (
+              <button onClick={handleTestAll} className="text-xs text-dark-400 hover:text-white flex items-center gap-1 transition-colors">
+                <RotateCcw className="w-3 h-3" /> Test all saved keys
+              </button>
+            )}
+          </div>
+          {Object.keys(testAllStatus).length > 0 && (
+            <div className="flex gap-2 flex-wrap mt-3">
+              {Object.entries(testAllStatus).map(([id, status]) => (
+                <span key={id} className={`px-2 py-1 rounded text-xs ${
+                  status === 'valid' ? 'bg-green-500/20 text-green-400' :
+                  status === 'invalid' ? 'bg-red-500/20 text-red-400' :
+                  'bg-dark-700/50 text-dark-400'
+                }`}>
+                  {status === 'testing' ? 'Testing' : status === 'valid' ? 'Valid' : 'Invalid'}: {id}
+                </span>
+              ))}
+            </div>
           )}
         </div>
-        {Object.keys(testAllStatus).length > 0 && (
-          <div className="flex gap-2 flex-wrap mt-3">
-            {Object.entries(testAllStatus).map(([id, status]) => (
-              <span key={id} className={`px-2 py-1 rounded text-xs ${
-                status === 'valid' ? 'bg-green-500/20 text-green-400' :
-                status === 'invalid' ? 'bg-red-500/20 text-red-400' :
-                'bg-dark-700/50 text-dark-400'
-              }`}>
-                {status === 'testing' ? 'Testing' : status === 'valid' ? 'Valid' : 'Invalid'}: {id}
-              </span>
-            ))}
-          </div>
-        )}
-      </div>
+      )}
 
       {/* Free Providers */}
       <div>
@@ -184,10 +196,10 @@ export default function Settings({ showToast }: SettingsProps) {
                 <div className="flex-1">
                   <div className="flex items-center gap-2">
                     <h4 className="font-medium text-white">{provider.name}</h4>
-                    {provider.id === 'gemini' && <Star className="w-3.5 h-3.5 text-yellow-400 fill-yellow-400" />}
-                    {keys[provider.id] && <Check className="w-4 h-4 text-green-400" />}
-                    {testAllStatus[provider.id] === 'valid' && <span className="text-xs px-1.5 py-0.5 rounded-full bg-green-500/20 text-green-400">Valid</span>}
-                    {testAllStatus[provider.id] === 'invalid' && <span className="text-xs px-1.5 py-0.5 rounded-full bg-red-500/20 text-red-400">Invalid</span>}
+                    {allowByo && provider.id === 'gemini' && <Star className="w-3.5 h-3.5 text-yellow-400 fill-yellow-400" />}
+                    {allowByo && keys[provider.id] && <Check className="w-4 h-4 text-green-400" />}
+                    {allowByo && testAllStatus[provider.id] === 'valid' && <span className="text-xs px-1.5 py-0.5 rounded-full bg-green-500/20 text-green-400">Valid</span>}
+                    {allowByo && testAllStatus[provider.id] === 'invalid' && <span className="text-xs px-1.5 py-0.5 rounded-full bg-red-500/20 text-red-400">Invalid</span>}
                     <span className="text-xs px-1.5 py-0.5 rounded-full bg-green-500/20 text-green-400">FREE</span>
                   </div>
                   <p className="text-sm text-dark-400 mt-1">{provider.description}</p>
@@ -199,29 +211,33 @@ export default function Settings({ showToast }: SettingsProps) {
         </div>
       </div>
 
-      {/* Paid Providers */}
-      <div>
-        <h3 className="text-lg font-medium text-white mb-3">Paid Providers</h3>
-        <div className="grid gap-3">
-          {paidProviders.map(provider => (
-            <div key={provider.id} onClick={() => setSelectedProvider(provider.id)}
-              className={`bg-dark-800/50 border rounded-xl p-4 cursor-pointer transition-all ${
-                selectedProvider === provider.id ? 'border-accent-500/50 bg-accent-500/5' : 'border-dark-700/50 hover:border-dark-600'
-              }`}>
-              <div className="flex items-center justify-between">
-                <div className="flex-1">
-                  <div className="flex items-center gap-2">
-                    <h4 className="font-medium text-white">{provider.name}</h4>
-                    {keys[provider.id] && <Check className="w-4 h-4 text-green-400" />}
+      {/* Paid Providers — none of the homelab entries are paid, so this
+          entire surface (including its key-status indicators) only makes
+          sense once BYO mode unlocks the full provider catalog. */}
+      {allowByo && (
+        <div>
+          <h3 className="text-lg font-medium text-white mb-3">Paid Providers</h3>
+          <div className="grid gap-3">
+            {paidProviders.map(provider => (
+              <div key={provider.id} onClick={() => setSelectedProvider(provider.id)}
+                className={`bg-dark-800/50 border rounded-xl p-4 cursor-pointer transition-all ${
+                  selectedProvider === provider.id ? 'border-accent-500/50 bg-accent-500/5' : 'border-dark-700/50 hover:border-dark-600'
+                }`}>
+                <div className="flex items-center justify-between">
+                  <div className="flex-1">
+                    <div className="flex items-center gap-2">
+                      <h4 className="font-medium text-white">{provider.name}</h4>
+                      {keys[provider.id] && <Check className="w-4 h-4 text-green-400" />}
+                    </div>
+                    <p className="text-sm text-dark-400 mt-1">{provider.description}</p>
                   </div>
-                  <p className="text-sm text-dark-400 mt-1">{provider.description}</p>
+                  <Eye className="w-4 h-4 text-dark-500" />
                 </div>
-                <Eye className="w-4 h-4 text-dark-500" />
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Selected Provider Config */}
       {current && (
@@ -235,15 +251,13 @@ export default function Settings({ showToast }: SettingsProps) {
           </div>
 
           <div>
-            {current.id === 'rudra-free' ? (
+            {['rudra-free', ...HOMELAB_PROVIDER_IDS].includes(current.id) ? (
               <div className="bg-green-500/5 border border-green-500/30 rounded-lg p-4 flex items-start gap-3">
                 <Check className="w-5 h-5 text-green-400 mt-0.5 flex-shrink-0" />
                 <div>
                   <div className="text-sm font-medium text-green-300">Pre-configured · No API key needed</div>
                   <p className="text-xs text-dark-400 mt-1">
-                    The maintainer hosts this model on a free Oracle Cloud ARM VPS and exposes it
-                    via the StealthHumanizer server. Just close this dialog, paste your text, and
-                    click Humanize. Available on the public Vercel deployment by default.
+                    Pre-configured homelab LiteLLM proxy — no API key needed. Just paste your text and click Humanize.
                   </p>
                   <p className="text-xs text-dark-500 mt-2">
                     Self-hosters: set <code className="text-dark-300">RUDRA_HUMANIZER_API_KEY</code> on
@@ -251,7 +265,7 @@ export default function Settings({ showToast }: SettingsProps) {
                   </p>
                 </div>
               </div>
-            ) : (
+            ) : allowByo ? (
               <>
                 <label className="block text-sm font-medium text-dark-300 mb-2">API Key</label>
                 <div className="flex gap-2">
@@ -272,10 +286,10 @@ export default function Settings({ showToast }: SettingsProps) {
                   </button>
                 </div>
               </>
-            )}
+            ) : null}
           </div>
 
-          {current.id !== 'rudra-free' && (
+          {allowByo && !['rudra-free', ...HOMELAB_PROVIDER_IDS].includes(current.id) && (
             <div className="flex flex-wrap gap-2">
               <button onClick={() => handleTest(current.id)} disabled={testing === current.id}
                 className="flex items-center gap-2 px-4 py-2 rounded-lg bg-dark-700 hover:bg-dark-600 text-dark-200 text-sm disabled:opacity-50">
@@ -350,27 +364,31 @@ export default function Settings({ showToast }: SettingsProps) {
         </div>
       )}
 
-      {/* Provider Priority */}
-      <div className="bg-dark-800/50 border border-dark-700/50 rounded-xl p-6">
-        <h3 className="text-lg font-medium text-white mb-3">Priority Order</h3>
-        <p className="text-sm text-dark-400 mb-4">When multiple keys are set, first available is used:</p>
-        <div className="space-y-2">
-          {PROVIDERS.map((p, i) => (
-            <div key={p.id} className="flex items-center gap-3 p-2 rounded-lg bg-dark-700/30 text-sm">
-              <span className="w-6 h-6 rounded-full bg-dark-700 text-dark-300 flex items-center justify-center text-xs font-bold">{i + 1}</span>
-              <span className="text-dark-200 flex-1">{p.name}</span>
-              {keys[p.id] ? <Check className="w-4 h-4 text-green-400" /> : <X className="w-4 h-4 text-dark-600" />}
-            </div>
-          ))}
+      {/* Provider Priority — only meaningful once BYO keys exist to prioritize */}
+      {allowByo && (
+        <div className="bg-dark-800/50 border border-dark-700/50 rounded-xl p-6">
+          <h3 className="text-lg font-medium text-white mb-3">Priority Order</h3>
+          <p className="text-sm text-dark-400 mb-4">When multiple keys are set, first available is used:</p>
+          <div className="space-y-2">
+            {PROVIDERS.map((p, i) => (
+              <div key={p.id} className="flex items-center gap-3 p-2 rounded-lg bg-dark-700/30 text-sm">
+                <span className="w-6 h-6 rounded-full bg-dark-700 text-dark-300 flex items-center justify-center text-xs font-bold">{i + 1}</span>
+                <span className="text-dark-200 flex-1">{p.name}</span>
+                {keys[p.id] ? <Check className="w-4 h-4 text-green-400" /> : <X className="w-4 h-4 text-dark-600" />}
+              </div>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
 
-      {/* Danger Zone */}
-      <div className="border border-red-500/30 rounded-xl p-6">
-        <h3 className="text-lg font-medium text-red-400 mb-2">Danger Zone</h3>
-        <p className="text-sm text-dark-400 mb-3">Remove all API keys from this browser.</p>
-        <button onClick={handleClearAll} className="px-4 py-2 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500/20 text-sm font-medium">Clear All API Keys</button>
-      </div>
+      {/* Danger Zone — clearing keys only applies in BYO mode; locked mode has none to clear */}
+      {allowByo && (
+        <div className="border border-red-500/30 rounded-xl p-6">
+          <h3 className="text-lg font-medium text-red-400 mb-2">Danger Zone</h3>
+          <p className="text-sm text-dark-400 mb-3">Remove all API keys from this browser.</p>
+          <button onClick={handleClearAll} className="px-4 py-2 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500/20 text-sm font-medium">Clear All API Keys</button>
+        </div>
+      )}
     </div>
   );
 }
