@@ -9,7 +9,8 @@ import { localRehumanizeSentence, replaceSentencesInText } from '@/lib/rehumaniz
 import { loadStyleModelAsync, loadStyleModel, hasStyleModel } from '@/lib/style-model';
 import { calibrateWithCorpus } from '@/lib/detector';
 import { chainModels } from '@/lib/chain';
-import { humanizeWithRudra, isRudraHumanizerConfigured } from '@/lib/server/rudra-free';
+import { humanizeWithRudra } from '@/lib/server/rudra-free';
+import { resolveProvider, isByoEnabled } from '@/lib/server/resolve-provider';
 import {
   appendAuditLog,
   applyRewriteRegressionGuard,
@@ -82,17 +83,29 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, error: 'Request body too large.' }, { status: 413 });
     }
 
+    const body = await request.json();
     const {
-      text, style, model, apiKey,
+      text, style,
       targetScore, language, writingSample,
-            postprocess: enablePostprocess = true,
-      chainModels: chainModelIds = [],
-      apiKeys: extraApiKeys = {},
+      postprocess: enablePostprocess = true,
       batchTexts = [],
       freezeWords = '',
       synonymIntensity = 15,
       intensity: requestIntensity,
-    } = await request.json();
+    } = body;
+
+    const resolved = resolveProvider(body.model, body.apiKey);
+    if (!resolved.ok) return NextResponse.json({ success: false, error: resolved.error }, { status: resolved.status });
+    const { model, apiKey } = resolved;
+
+    // Chain mode (Layer 3, F1) is honored ONLY in BYO mode; in the locked demo it
+    // would bypass the single-provider posture, so force it empty there. Even in
+    // BYO, CLI-only providers (claude-code/codex) are filtered out (F10) — they
+    // must never reach the server-side chain runtime via the web API.
+    const chainModelIds: ModelProvider[] = isByoEnabled() && Array.isArray(body.chainModels)
+      ? (body.chainModels as ModelProvider[]).filter((id) => !isCliOnlyProvider(id))
+      : [];
+    const extraApiKeys: Record<string, string> = isByoEnabled() && body.apiKeys ? body.apiKeys : {};
 
     // Resolve intensity: explicit request wins; else 'stealth' style defaults to
     // aggressive, everything else to light (preserves prior behaviour).
@@ -100,20 +113,8 @@ export async function POST(request: NextRequest) {
       ? (requestIntensity as Intensity)
       : (style === 'stealth' ? 'aggressive' : 'light');
 
-    if (!text || !model) return NextResponse.json({ success: false, error: 'Missing required fields' }, { status: 400 });
-    // "Rudra's Free Usage Model" needs no client apiKey — the server uses a
-    // preconfigured Vercel env var. Skip all the provider/cli/apiKey checks.
-    const isRudraFree = model === 'rudra-free';
-    if (!isRudraFree && !apiKey) return NextResponse.json({ success: false, error: 'Missing required fields' }, { status: 400 });
-    // Reject CLI-only runners on the primary model AND anywhere in the chain —
-    // chainModels flows through lib/chain into the CLI-capable runtime, so an
-    // unguarded chain entry would otherwise spawn the server's local CLI.
-    const cliOnlyRequested = [model, ...(Array.isArray(chainModelIds) ? chainModelIds : [])]
-      .find((id) => isCliOnlyProvider(id as ModelProvider));
-    if (cliOnlyRequested) return NextResponse.json({ success: false, error: `Provider "${cliOnlyRequested}" is a local CLI runner and is not available over the web API. Use the stealthhumanizer CLI.` }, { status: 400 });
-    if (isRudraFree && !isRudraHumanizerConfigured()) {
-      return NextResponse.json({ success: false, error: "Rudra's Free Usage Model is not configured on this deployment. Set RUDRA_HUMANIZER_API_KEY or pick a different provider." }, { status: 503 });
-    }
+    if (!text) return NextResponse.json({ success: false, error: 'Missing required fields' }, { status: 400 });
+    const isRudraFree = false; // rudra-free not selectable; retained so downstream branches compile
     if (countWords(text) > 10000) return NextResponse.json({ success: false, error: 'Exceeds 10,000 word limit' }, { status: 400 });
     if (Array.isArray(batchTexts) && batchTexts.length > MAX_BATCH_SIZE) {
       return NextResponse.json({ success: false, error: `Batch size exceeds limit (${MAX_BATCH_SIZE}).` }, { status: 400 });

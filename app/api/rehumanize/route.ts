@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getRehumanizePrompt } from '@/lib/prompts';
-import { getProvider, isCliOnlyProvider } from '@/lib/providers';
+import { getProvider } from '@/lib/providers';
+import { resolveProvider } from '@/lib/server/resolve-provider';
 import { generateWithProvider } from '@/lib/server/providers-runtime';
 import { postprocess } from '@/lib/postprocess';
 import { detectAI } from '@/lib/detector';
@@ -29,22 +30,18 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, error: 'Request body too large.' }, { status: 413 });
     }
 
-    const { flaggedSentences, style, model, apiKey, fullText} = await request.json();
+    const body = await request.json();
+    const { flaggedSentences, style, fullText } = body;
+    const resolved = resolveProvider(body.model, body.apiKey);
+    if (!resolved.ok) return NextResponse.json({ success: false, error: resolved.error }, { status: resolved.status });
+    const { model, apiKey } = resolved;
 
     // Input validation
     if (!Array.isArray(flaggedSentences) || flaggedSentences.length === 0) {
       return NextResponse.json({ success: false, error: 'flaggedSentences is required' }, { status: 400 });
     }
-    if (!model || !apiKey) {
-      return NextResponse.json({ success: false, error: 'model and apiKey are required for re-humanization' }, { status: 400 });
-    }
     if (fullText && typeof fullText === 'string' && fullText.length > 50000) {
       return NextResponse.json({ success: false, error: 'fullText exceeds 50,000 character limit' }, { status: 400 });
-    }
-
-
-    if (isCliOnlyProvider(model as ModelProvider)) {
-      return NextResponse.json({ success: false, error: `Provider "${model}" is a local CLI runner and is not available over the web API. Use the stealthhumanizer CLI.` }, { status: 400 });
     }
 
     const cleanFlagged = flaggedSentences
