@@ -160,8 +160,8 @@ export const PROVIDERS: Provider[] = [
     apiUrl: 'http://litellm.ai-proxy.svc.cluster.local:4000/v1/chat/completions',
     getApiKeyUrl: '',
     docsUrl: 'https://platform.openai.com/docs',
-    defaultModel: 'gemini-flash-lite',
-    models: ['gemini-flash-lite'],
+    defaultModel: 'chat-extract',
+    models: ['chat-extract'],
     placeholder: 'pre-configured',
   },
   {
@@ -553,8 +553,8 @@ export const PROVIDERS: Provider[] = [
     free: true,
     apiUrl: 'http://litellm.ai-proxy.svc.cluster.local:4000/v1/chat/completions',
     getApiKeyUrl: '',
-    defaultModel: 'claude-haiku',
-    models: ['claude-haiku'],
+    defaultModel: 'chat-synth',
+    models: ['chat-synth'],
     placeholder: 'pre-configured',
   },
   {
