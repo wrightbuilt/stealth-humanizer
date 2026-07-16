@@ -94,7 +94,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
-          images: ghcr.io/wrightstrategy/stealth-humanizer
+          images: ghcr.io/wrightbuilt/stealth-humanizer
           tags: |
             type=edge,branch=main
             type=sha,prefix=sha-,format=long
