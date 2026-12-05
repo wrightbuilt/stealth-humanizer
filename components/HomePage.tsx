@@ -150,7 +150,7 @@ function TrustBadges() {
   );
 }
 
-export default function Home() {
+export default function Home({ academicEnabled = false }: { academicEnabled?: boolean }) {
   const [activeTab, setActiveTab] = useState<Tab>('humanizer');
   const [theme, setThemeState] = useState<'dark' | 'light'>('dark');
   const [toasts, setToasts] = useState<ToastType[]>([]);
@@ -190,7 +190,7 @@ export default function Home() {
           {!isReturningUser && <StatsBar />}
           {!isReturningUser && <HowItWorks />}
           <main className={`container mx-auto px-4 py-6 max-w-7xl ${isReturningUser ? 'pt-24' : ''}`} id="humanizer-section">
-            <Humanizer showToast={showToast} onGoToSettings={() => setActiveTab('settings')} isFirstVisit={!isReturningUser} />
+            <Humanizer showToast={showToast} onGoToSettings={() => setActiveTab('settings')} isFirstVisit={!isReturningUser} academicEnabled={academicEnabled} />
           </main>
           {!isReturningUser && <TrustBadges />}
         </>
@@ -207,7 +207,7 @@ export default function Home() {
           {activeTab === 'detector' && <Detector showToast={showToast} />}
           {activeTab === 'dashboard' && <ObservabilityDashboard showToast={showToast} />}
           {activeTab === 'history' && <History showToast={showToast} setActiveTab={setActiveTab} />}
-          {activeTab === 'settings' && <Settings showToast={showToast} />}
+          {activeTab === 'settings' && <Settings showToast={showToast} academicEnabled={academicEnabled} />}
         </main>
       )}
 
