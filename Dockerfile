@@ -29,11 +29,17 @@ ENV HOSTNAME=0.0.0.0
 # which live under /usr/local/lib/node_modules/npm and would otherwise fail the
 # Trivy fixable-CRITICAL/HIGH gate even though our app never uses them.
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
-      /usr/local/bin/corepack /opt/yarn-v* /usr/local/bin/yarn /usr/local/bin/yarnpkg
+      /usr/local/lib/node_modules/corepack /usr/local/bin/corepack \
+      /opt/yarn-v* /usr/local/bin/yarn /usr/local/bin/yarnpkg
+# Apply Debian security fixes newer than the pinned base (Trivy gate).
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
 # Next.js standalone server bundle + static assets + public dir.
 COPY --from=build /app/.next/standalone ./
 COPY --from=build /app/.next/static ./.next/static
 COPY --from=build /app/public ./public
+# The server-side style-model loader reads data/models/ relative to the cwd.
+COPY --from=build /app/data/models/corpus-style-model.json ./data/models/corpus-style-model.json
 USER 1000:1000
 EXPOSE 3000
 CMD ["node", "server.js"]
