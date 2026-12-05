@@ -15,6 +15,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
   vi.stubEnv('STEALTHHUMANIZER_PROVIDER_API_KEY', 'server-key');
   vi.stubEnv('STEALTHHUMANIZER_PROVIDER', 'openai');
+  vi.stubEnv('GOOGLE_TRANSLATE_API_KEY', ''); // Stealth Pro Academic off (see academic-translate.test.ts)
 });
 
 afterEach(() => {

@@ -13,7 +13,7 @@ import { detectAI } from '@/lib/detector';
 import { getReadabilityLabel } from '@/lib/readability';
 import { countWords, downloadAsTxt, downloadAsDocx, downloadAsMarkdown, getApiKeys, getPreferredModel as loadPreferredModel, setPreferredModel as storePreferredModel } from '@/lib/storage';
 import { buildSentenceResults } from '@/lib/text-utils';
-import { WEB_PROVIDERS as PROVIDERS } from '@/lib/providers';
+import { WEB_PROVIDERS as LITELLM_PROVIDERS, ACADEMIC_PROVIDER } from '@/lib/providers';
 import { assessSemanticFidelity } from '@/lib/semantic-fidelity';
 import { localHumanizeText } from '@/lib/local-humanizer';
 import { applyHumanizeTransforms } from '@/lib/humanize-transforms';
@@ -69,9 +69,16 @@ interface HumanizerProps {
   showToast: (type: 'success' | 'error' | 'info' | 'warning', message: string) => void;
   onGoToSettings?: () => void;
   isFirstVisit?: boolean;
+  /** Server-decided: true when GOOGLE_TRANSLATE_API_KEY is set (Stealth Pro Academic). */
+  academicEnabled?: boolean;
 }
 
-export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: HumanizerProps) {
+export default function Humanizer({ showToast, onGoToSettings, isFirstVisit, academicEnabled = false }: HumanizerProps) {
+  // Offered models: the LiteLLM slots, plus Stealth Pro Academic when the server enables it.
+  const PROVIDERS = useMemo(
+    () => (academicEnabled ? [...LITELLM_PROVIDERS, ACADEMIC_PROVIDER] : LITELLM_PROVIDERS),
+    [academicEnabled],
+  );
   const [inputText, setInputText] = useState('');
   const [result, setResult] = useState<HumanizationResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -1068,7 +1075,7 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
                       setEnableChain(newVal);
                       // Default to the offered (LiteLLM) models when enabling
                       if (newVal && selectedChainModels.length === 0) {
-                        setSelectedChainModels(PROVIDERS.map(p => p.id));
+                        setSelectedChainModels(LITELLM_PROVIDERS.map(p => p.id));
                       }
                     }}
                     className={`relative w-11 h-6 rounded-full transition-colors ${enableChain ? 'bg-accent-500' : 'bg-dark-600'}`}
@@ -1082,7 +1089,7 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
                   <div className="space-y-2 animate-fade-in">
                     <p className="text-xs text-dark-400">Select models to chain through:</p>
                     <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-                      {PROVIDERS.filter(p => p.free).map(p => (
+                      {LITELLM_PROVIDERS.filter(p => p.free).map(p => (
                         <label key={p.id} className={`flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer transition-colors text-xs ${
                           selectedChainModels.includes(p.id)
                             ? 'bg-accent-500/20 border border-accent-500/50 text-accent-300'

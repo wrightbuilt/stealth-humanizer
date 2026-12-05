@@ -140,6 +140,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(validationError('internal', "Rudra's Free Usage Model is not configured on this deployment. Set RUDRA_HUMANIZER_API_KEY or pick a different provider.", requestId), { status: 503 });
     }
     if (countWords(text) > 10000) return NextResponse.json(validationError('invalid_input', 'Exceeds 10,000 word limit', requestId), { status: 400 });
+    // The academic inversion engine refuses inputs over 50,000 characters.
+    if (isProAcademic && [text, ...(Array.isArray(batchTexts) ? batchTexts : [])].some((t) => typeof t === 'string' && t.length > 50_000)) {
+      return NextResponse.json(validationError('invalid_input', 'Stealth Pro Academic accepts at most 50,000 characters per text.', requestId), { status: 400 });
+    }
     if (Array.isArray(batchTexts) && batchTexts.length > MAX_BATCH_SIZE) {
       return NextResponse.json(validationError('invalid_input', `Batch size exceeds limit (${MAX_BATCH_SIZE}).`, requestId), { status: 400 });
     }

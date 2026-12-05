@@ -18,6 +18,7 @@ import {
   generateWithProvider as generateHttpProvider,
 } from '../providers';
 import { claudeCodeGenerate, codexGenerate } from './cli-providers';
+import { isAcademicEnabled } from './resolve-provider';
 
 interface GenerationOptions {
   temperature?: number;
@@ -36,7 +37,8 @@ export async function generateWithProvider(
   // Homelab deployment lock: only the LiteLLM slots in PROVIDERS may run. This
   // check must precede the CLI-runner branches below, which dispatch by id and
   // would otherwise spawn a local claude/codex binary.
-  if (!getProvider(provider)) {
+  // Stealth Pro Academic is enabled only with GOOGLE_TRANSLATE_API_KEY.
+  if (provider === 'pro-academic' ? !isAcademicEnabled() : !getProvider(provider)) {
     throw new Error(`Provider "${provider}" is not enabled on this deployment.`);
   }
   if (provider === 'claude-code') {

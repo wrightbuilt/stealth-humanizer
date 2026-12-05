@@ -13,7 +13,8 @@ in-cluster LiteLLM proxy. Everything else in this repo is upstream's code.
 | Probe | `GET /api/healthz` returns 200 `{"status":"ok"}` |
 | `STEALTHHUMANIZER_PROVIDER_API_KEY` | LiteLLM key (required; requests fail with 500 without it) |
 | `STEALTHHUMANIZER_PROVIDER` | default provider slot, `openai` (or `vllm`) |
-| Egress | `litellm.ai-proxy.svc.cluster.local:4000` only |
+| `GOOGLE_TRANSLATE_API_KEY` | optional; enables Stealth Pro Academic via Google Cloud Translation (Basic v2) |
+| Egress | `litellm.ai-proxy.svc.cluster.local:4000`; plus `translation.googleapis.com:443` only if `GOOGLE_TRANSLATE_API_KEY` is set |
 
 Provider slots (ids kept from upstream so config stays stable):
 
@@ -22,6 +23,14 @@ Provider slots (ids kept from upstream so config stays stable):
 
 Any API key sent by the browser is ignored. Every other provider is rejected
 with 400.
+
+Stealth Pro Academic (`pro-academic`) is the one exception, and it is opt-in.
+When `GOOGLE_TRANSLATE_API_KEY` is set, the server accepts it and the UI offers
+it. It runs upstream's in-process academic inversion. Its cross-lingual pivot
+calls only `https://translation.googleapis.com/language/translate/v2`, with the
+key in the `X-Goog-Api-Key` header and redirects refused. If translation fails,
+it falls back to local transforms. When the key is unset, `pro-academic` is
+rejected with 400 and hidden.
 
 ## Where the patch lives
 
@@ -32,11 +41,15 @@ with 400.
   used by every LLM route.
 - `lib/server/providers-runtime.ts`: refuses disabled providers before the
   CLI-runner (`claude-code`, `codex`) branches.
-- `lib/server/rudra-free.ts`, `lib/gptzero.ts`, `lib/academic-inversion.ts`:
-  external engines turned into no-network stubs (same exports as upstream).
+- `lib/server/rudra-free.ts`, `lib/gptzero.ts`: external engines turned into
+  no-network stubs (same exports as upstream).
+- `lib/academic-inversion.ts`: the translation pivot uses Cloud Translation v2
+  (opt-in, see above) instead of upstream's unofficial GTX endpoint.
+- `app/page.tsx` (server) passes `academicEnabled` to `components/HomePage.tsx`
+  (upstream's client `app/page.tsx`, moved).
 - UI: `components/Humanizer.tsx`, `BatchHumanizer.tsx`, `Settings.tsx`,
   `Footer.tsx`, `app/page.tsx`; CSP in `next.config.js` (`connect-src 'self'`).
-- `tests/unit/homelab-lock.test.ts`: the contract as tests.
+- `tests/unit/homelab-lock.test.ts`, `tests/unit/academic-translate.test.ts`: the contract as tests.
 - `Dockerfile`, `.dockerignore`, `app/api/healthz`, `.github/workflows/ci.yml`.
 
 ## Syncing upstream

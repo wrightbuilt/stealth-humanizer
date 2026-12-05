@@ -38,6 +38,12 @@ export async function POST(request: NextRequest) {
     if (!resolved.ok) return NextResponse.json(validationError(resolved.status === 400 ? 'invalid_input' : 'internal', resolved.error, requestId), { status: resolved.status });
     const { model, apiKey } = resolved;
 
+    // Stealth Pro Academic: deterministic local grammar check (no LLM).
+    if (model === 'pro-academic') {
+      const local = checkGrammarLocally(text);
+      return NextResponse.json({ success: true, ...local, source: 'local' });
+    }
+
     try {
       const providerInfo = getProvider(model as ModelProvider);
       const modelId = providerInfo?.defaultModel || model;

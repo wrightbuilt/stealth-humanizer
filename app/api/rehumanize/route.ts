@@ -8,6 +8,7 @@ import { ModelProvider, StylePreset } from '@/lib/types';
 import { chooseImprovedRewrite, parseRehumanizedLines, replaceSentencesInText } from '@/lib/rehumanize';
 import { checkRateLimit } from '@/lib/rate-limit';
 import { resolveProvider } from '@/lib/server/resolve-provider';
+import { refineAcademicSentences } from '@/lib/academic-inversion';
 
 const _VALID_STYLES = ['academic', 'business', 'creative', 'casual', 'technical', 'humanize', 'professional'];
 
@@ -68,7 +69,11 @@ export async function POST(request: NextRequest) {
     let usedFallback = false;
 
     try {
-      if (model === 'privacy') {
+      if (model === 'pro-academic') {
+        // Pro Academic Inversion path: multi-candidate nominalization de-symmetrization
+        // and cross-lingual pivot via Cloud Translation (no LLM key needed).
+        rawRewrites = await refineAcademicSentences(cleanFlagged, fullText);
+      } else if (model === 'privacy') {
         // Offline privacy mode fallback
         rawRewrites = cleanFlagged.map((s, i) => chooseImprovedRewrite(s, undefined, i, style));
       } else {
