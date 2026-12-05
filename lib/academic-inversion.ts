@@ -32,14 +32,38 @@ import {
 } from './humanize-transforms';
 
 /**
- * Upstream translates through the public Google GTX endpoint
- * (translate.googleapis.com). This homelab fork must not send text to any
- * external host, so the cross-lingual pivot is disabled: translation always
- * fails and callers take their existing deterministic local fallback. (The
- * 'pro-academic' provider itself is also not offered on this deployment.)
+ * Homelab fork: translation uses the official Google Cloud Translation API
+ * (Basic v2, NMT), not upstream's unofficial translate.googleapis.com GTX
+ * endpoint. It runs server-side only and only when GOOGLE_TRANSLATE_API_KEY is
+ * set; the key travels in the X-Goog-Api-Key header, never in the URL. This
+ * URL is the only host this call path may reach, and redirects are refused.
+ * Any failure throws, and callers take their deterministic local fallback.
  */
-async function translateGtx(_text: string, _sl: string, _tl: string, _timeoutMs: number = 12_000): Promise<string> {
-  throw new Error('External translation is disabled on this deployment.');
+export const CLOUD_TRANSLATE_URL = 'https://translation.googleapis.com/language/translate/v2';
+
+async function translateCloud(text: string, sl: string, tl: string, timeoutMs: number = 12_000): Promise<string> {
+  if (!text.trim()) return text;
+  const apiKey = typeof process !== 'undefined' ? process.env.GOOGLE_TRANSLATE_API_KEY?.trim() : undefined;
+  if (!apiKey) throw new Error('Cloud Translation is not configured (GOOGLE_TRANSLATE_API_KEY).');
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(CLOUD_TRANSLATE_URL, {
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': apiKey },
+      body: JSON.stringify({ q: text, source: sl, target: tl, format: 'text', model: 'nmt' }),
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`Cloud Translation HTTP error: ${res.status}`);
+    const data = await res.json();
+    const translated = data?.data?.translations?.[0]?.translatedText;
+    if (typeof translated !== 'string') throw new Error('Unexpected Cloud Translation response structure');
+    return translated;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -246,10 +270,10 @@ async function tryPivot(
     let cur = maskedText;
     let prevLang = 'en';
     for (const nextLang of hops) {
-      cur = await translateGtx(cur, prevLang, nextLang, timeoutMs);
+      cur = await translateCloud(cur, prevLang, nextLang, timeoutMs);
       prevLang = nextLang;
     }
-    const finalHop = await translateGtx(cur, prevLang, 'en', timeoutMs);
+    const finalHop = await translateCloud(cur, prevLang, 'en', timeoutMs);
     const restored = unmaskAcademicConstructs(finalHop, tokenMap);
     // NMT round-trips emit contractions even for formal input — expand them
     // back before the register-sensitive gates.

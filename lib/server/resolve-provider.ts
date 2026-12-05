@@ -3,8 +3,10 @@ import { LITELLM_PROVIDER_IDS } from '../providers';
 
 // Server-side provider resolution for the homelab deployment (single locked
 // mode). The app only talks to the in-cluster LiteLLM proxy:
-//  - the provider must be one of the LiteLLM slots; anything else (rudra-free,
-//    pro-academic, public providers, CLI runners) is rejected with 400;
+//  - the provider must be one of the LiteLLM slots, or 'pro-academic' when
+//    GOOGLE_TRANSLATE_API_KEY is set (Cloud Translation, see
+//    lib/academic-inversion.ts); anything else (rudra-free, public providers,
+//    CLI runners) is rejected with 400;
 //  - the key ALWAYS comes from STEALTHHUMANIZER_PROVIDER_API_KEY. Any key in the
 //    request body is ignored and never forwarded.
 
@@ -16,10 +18,20 @@ function isLiteLLMProvider(id: unknown): id is ModelProvider {
   return typeof id === 'string' && LITELLM_PROVIDER_IDS.includes(id as ModelProvider);
 }
 
+// Stealth Pro Academic is offered only when the server holds a Cloud
+// Translation key. Only this boolean reaches the browser, never the key.
+export function isAcademicEnabled(): boolean {
+  return Boolean(process.env.GOOGLE_TRANSLATE_API_KEY?.trim());
+}
+
 export function resolveProvider(requestedModel: unknown): Resolved {
   const model = typeof requestedModel === 'string' && requestedModel
     ? requestedModel
     : (process.env.STEALTHHUMANIZER_PROVIDER || 'openai');
+  if (model === 'pro-academic' && isAcademicEnabled()) {
+    // Runs in-process plus Cloud Translation; no LiteLLM key involved.
+    return { ok: true, model: 'pro-academic', apiKey: '' };
+  }
   if (!isLiteLLMProvider(model)) {
     return { ok: false, error: `Provider "${model}" is not enabled on this deployment.`, status: 400 };
   }

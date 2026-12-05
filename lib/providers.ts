@@ -697,6 +697,10 @@ const ALL_PROVIDERS: Provider[] = [
 // entries above are kept unmodified to keep future upstream merges small.
 export const PROVIDERS: Provider[] = ALL_PROVIDERS.filter((p) => LITELLM_PROVIDER_IDS.includes(p.id));
 
+// Stealth Pro Academic: offered by the UI and accepted by the server only when
+// GOOGLE_TRANSLATE_API_KEY is set (lib/server/resolve-provider.ts).
+export const ACADEMIC_PROVIDER: Provider = ALL_PROVIDERS.find((p) => p.id === 'pro-academic')!;
+
 // Providers safe to surface in the browser UI. CLI-only runners are excluded:
 // they spawn a local subprocess on the server, so they must never be selectable
 // from the web client (the API routes also reject them — see isCliOnlyProvider).
@@ -1246,11 +1250,13 @@ export async function generateWithProvider(
   options: GenerationOptions = {}
 ): Promise<string> {
   const providerConfig = getProvider(provider);
-  if (!providerConfig) {
+  // Homelab: pro-academic is not in PROVIDERS; the resolver gates it, and the
+  // 'pro-academic' case below runs it.
+  if (!providerConfig && provider !== 'pro-academic') {
     throw new Error(`Unknown provider: ${provider}`);
   }
 
-  const model = options.model || providerConfig.defaultModel;
+  const model = options.model || providerConfig?.defaultModel || '';
   const fullUserPrompt = `Text to humanize:\n\n${userPrompt}`;
   const extras = hostReasoningParams(provider, model);
 
