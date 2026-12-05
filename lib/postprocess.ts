@@ -1026,8 +1026,11 @@ export function intensityPostprocess(
 }
 
 /**
- * Global AI-cliché and de-pronoun scrubber (ported directly from the proven deploy/main.py engine).
- * Eliminates stock AI transition phrases and removes unprompted pronoun leakage.
+ * Global AI-cliché scrubber (ported from the deploy/main.py engine).
+ * Eliminates stock AI transition phrases. It deliberately does NOT rewrite
+ * pronouns: regex substitution of I/you/we/my/our ignores verb agreement and
+ * contractions ("The writer'm", "readers're") and erases the author's person
+ * in first/second-person text such as emails and reviews (homelab fork).
  */
 export function scrubAIText(text: string): string {
   let out = text.replace(/\u2019/g, "'").replace(/\u2018/g, "'");
@@ -1069,33 +1072,7 @@ export function scrubAIText(text: string): string {
     [/\brobust\b/gi, 'strong'],
   ];
 
-  const PRON_TRANSFORMS: [RegExp, string][] = [
-    [/\b(?:that\s+)?(?:we're|we are)\s+going\s+to\s+see\b/gi, 'ahead'],
-    [/\b(\w+)\s+(?:we're|we are)\s+facing\b/gi, '$1 the world faces'],
-    [/\b(?:we're|we are)\s+facing\b/gi, 'looming'],
-    [/\b(?:that|which)\s+(?:we've|we have)\s+never\s+(\w+)\s+before\b/gi, 'never $1 before'],
-    [/\b(?:that|which)\s+(?:we've|we have)\s+never\s+(\w+)\b/gi, 'never $1'],
-    [/\b(?:we've|we have)\s+never\s+(\w+)\b/gi, 'no one has ever $1'],
-    [/\bwe're\s+going\s+to\b/gi, 'the goal is to'],
-    [/\bwe\s+need\s+to\b/gi, 'there is a need to'],
-    [/\bwe\s+must\b/gi, 'governments and citizens must'],
-    [/\bwe\s+can\b/gi, 'it is possible to'],
-    [/\bwe\s+see\b/gi, 'observers see'],
-    [/\bwe\s+all\b/gi, 'everyone'],
-    [/\bwe\b/gi, 'people'],
-    [/\byou're\s+(\w+ing)\b/gi, 'that is $1'],
-    [/\byou\s+(?:can|could)\b/gi, 'it is possible to'],
-    [/\byou\s+(?:know|see)\b/gi, 'clearly'],
-    [/\byou\b/gi, 'readers'],
-    [/\bour\b/gi, 'the'],
-    [/\bmy\b/gi, 'the'],
-    [/\bus\b/gi, 'people'],
-    [/\bI\s+think\b/gi, 'arguably'],
-    [/\bI\b/gi, 'the writer'],
-  ];
-
   for (const [pat, rep] of CLICHE_SCRUB) out = out.replace(pat, rep);
-  for (const [pat, rep] of PRON_TRANSFORMS) out = out.replace(pat, rep);
 
   out = out.replace(/\s{2,}/g, ' ').trim();
   out = out.replace(/^(?:[,.]|\bAnd\b|\bAlso\b)\s*/i, '');
