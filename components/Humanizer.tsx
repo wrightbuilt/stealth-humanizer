@@ -1066,9 +1066,9 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
                     onClick={() => {
                       const newVal = !enableChain;
                       setEnableChain(newVal);
-                      // Default to free models when enabling
+                      // Default to the offered (LiteLLM) models when enabling
                       if (newVal && selectedChainModels.length === 0) {
-                        setSelectedChainModels(['gemini', 'groq']);
+                        setSelectedChainModels(PROVIDERS.map(p => p.id));
                       }
                     }}
                     className={`relative w-11 h-6 rounded-full transition-colors ${enableChain ? 'bg-accent-500' : 'bg-dark-600'}`}
@@ -1409,22 +1409,6 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
                 </button>
               </div>
 
-              {/* Verify online — external detectors, no API key required */}
-              <div className="flex items-center gap-2 flex-wrap text-xs">
-                <span className="text-dark-500">Verify with an external detector:</span>
-                <a href="https://gptzero.me" target="_blank" rel="noopener noreferrer"
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium bg-dark-700/60 text-dark-200 hover:text-white hover:bg-dark-700 border border-dark-600/50 transition-colors">
-                  <Shield className="w-3.5 h-3.5" /> GPTZero
-                </a>
-                <a href="https://zerogpt.com" target="_blank" rel="noopener noreferrer"
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium bg-dark-700/60 text-dark-200 hover:text-white hover:bg-dark-700 border border-dark-600/50 transition-colors">
-                  <Shield className="w-3.5 h-3.5" /> ZeroGPT
-                </a>
-                <a href="https://copyleaks.com/ai-content-detector" target="_blank" rel="noopener noreferrer"
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium bg-dark-700/60 text-dark-200 hover:text-white hover:bg-dark-700 border border-dark-600/50 transition-colors">
-                  <Shield className="w-3.5 h-3.5" /> Copyleaks
-                </a>
-              </div>
             </div>
           </div>
         )}

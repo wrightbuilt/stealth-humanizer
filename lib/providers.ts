@@ -75,6 +75,9 @@ export async function fetchWithRetry(
   const finalOptions: RequestInit = {
     ...options,
     headers: mergedHeaders,
+    // Never follow a redirect: a 3xx to another origin would carry the
+    // request body past the LiteLLM-only check above.
+    redirect: 'error',
   };
 
   let lastError: Error | null = null;

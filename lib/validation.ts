@@ -79,7 +79,9 @@ export const v1HumanizeSchema = z.object({
   tone: optionalTone,
   mode: optionalMode,
   samples: optionalSamples,
-  apiKey: z.string().min(8).max(256),
+  // Homelab deployment: the provider key is server-held; a client key is
+  // accepted for compatibility but ignored.
+  apiKey: z.string().max(256).optional(),
 }).strict();
 
 export function validationError(code: ValidationErrorCode, message: string, requestId: string) {

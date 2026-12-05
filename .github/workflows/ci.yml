@@ -93,7 +93,7 @@ jobs:
           test "$h" = "200" || { echo "::error::/api/healthz expected 200, got $h"; exit 1; }
           test "$r" = "200" || { echo "::error::/ expected 200, got $r"; exit 1; }
           test "$x" = "400" || { echo "::error::rudra-free expected 400, got $x"; exit 1; }
-      - name: Trivy scan (gate on fixable CRITICAL,HIGH)
+      - name: Trivy scan of the local build (gate on fixable CRITICAL,HIGH)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: stealth-humanizer:ci
@@ -109,7 +109,9 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build + push (provenance + SBOM)
+      # Publish exactly the image the gate scanned: push by digest (no tags),
+      # run the Trivy gate on that digest, then attach the tags to it.
+      - name: Build + push by digest (provenance + SBOM)
         if: github.event_name == 'push'
         id: push
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
@@ -117,21 +119,34 @@ jobs:
           context: .
           file: Dockerfile
           platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta.outputs.labels }}
           provenance: mode=max
           sbom: true
           cache-from: type=gha,scope=stealth-humanizer
-      - name: Verify pushed index digest
+      - name: Trivy scan of the pushed digest (gates tagging)
+        if: github.event_name == 'push'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+          format: table
+          exit-code: "1"
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          vuln-type: os,library
+      - name: Tag the scanned digest
         if: github.event_name == 'push'
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
-          TAG: ${{ steps.meta.outputs.version }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          got=$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{json .Manifest}}' | jq -r .digest)
-          echo "pushed=$DIGEST registry($TAG)=$got"
-          test "$got" = "$DIGEST" || { echo "::error::$IMAGE:$TAG resolves to $got, expected $DIGEST"; exit 1; }
+          args=()
+          while IFS= read -r t; do [ -n "$t" ] && args+=(-t "$t"); done <<< "$TAGS"
+          docker buildx imagetools create "${args[@]}" "$IMAGE@$DIGEST"
+          got=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
+          echo "scanned+pushed=$DIGEST registry($VERSION)=$got"
+          test "$got" = "$DIGEST" || { echo "::error::$IMAGE:$VERSION resolves to $got, expected $DIGEST"; exit 1; }
 
   release:
     needs: image

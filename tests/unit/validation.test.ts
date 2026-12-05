@@ -85,9 +85,9 @@ describe('Zod request validation', () => {
     expect(detectSchema.safeParse({ text: 'd'.repeat(20000) }).success).toBe(true);
     expect(detectSchema.safeParse({ text: 'd'.repeat(20001) }).success).toBe(false);
   });
-  it('requires a valid v1 apiKey length', () => {
-    expect(v1HumanizeSchema.safeParse({ text: 'Hello', apiKey: '12345678' }).success).toBe(true);
-    expect(v1HumanizeSchema.safeParse({ text: 'Hello', apiKey: 'short' }).success).toBe(false);
+  it('does not require a v1 apiKey (homelab: provider key is server-held)', () => {
+    expect(v1HumanizeSchema.safeParse({ text: 'Hello' }).success).toBe(true);
+    expect(v1HumanizeSchema.safeParse({ text: 'Hello', apiKey: 'ignored-client-key' }).success).toBe(true);
   });
   it('returns the uniform error-helper shape', () => {
     expect(validationError('invalid_input', 'Bad input', 'request-1')).toEqual({

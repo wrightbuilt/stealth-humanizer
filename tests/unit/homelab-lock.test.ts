@@ -79,6 +79,7 @@ describe('egress', () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe(LITELLM_CHAT_URL);
     expect(JSON.parse(init.body).model).toBe('chat-synth');
+    expect(init.redirect).toBe('error');
   });
 
   it.each(['gemini', 'pro-academic', 'claude-code', 'codex'])('runtime refuses %s without any network or subprocess', async (id) => {
