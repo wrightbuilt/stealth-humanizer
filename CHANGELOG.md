@@ -7,6 +7,14 @@ this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed — final pronoun pass made text ungrammatical (homelab fork, 1.0.1)
+
+`scrubAIText` no longer rewrites first/second person. Its regex list
+(I -> "the writer", you -> "readers", my/our -> "the", we -> "people")
+ignored verb agreement and contractions ("The writer'm", "readers're") and
+fired on text that was first person to begin with (emails, posts, reviews).
+The cliché scrub and cleanup are unchanged.
+
 ### Fixed — security hardening sweep (training scripts + server runtime)
 
 Static security review flagged defense gaps in the training utilities and
