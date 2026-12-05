@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
-# Pin the base by digest (F7). Refresh via the docker inspect command above;
-# Renovate/Dependabot will raise bumps.
-ARG NODE_IMAGE=node:22-slim@sha256:53ada149d435c38b14476cb57e4a7da73c15595aba79bd6971b547ceb6d018bf
+# Pin the base by digest (F7). Refresh with:
+#   docker buildx imagetools inspect node:22-slim   (use the index "Digest:")
+ARG NODE_IMAGE=node:22-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
 
 FROM ${NODE_IMAGE} AS deps
 WORKDIR /app
