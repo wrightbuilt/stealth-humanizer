@@ -16,37 +16,25 @@ export type { ModelProvider, Provider };
 
 // ==================== FETCH WITH TIMEOUT + RETRY ====================
 
-const ALLOWED_HOSTS = new Set([
-  'api.openai.com', 'api.anthropic.com', 'generativelanguage.googleapis.com',
-  'api.mistral.ai', 'api.cohere.ai', 'api.groq.com', 'api.together.xyz',
-  'openrouter.ai', 'api.deepinfra.com', 'api.cloudflare.com',
-  'api.gptzero.me', 'api.z.ai', 'router.huggingface.co', 'api.cerebras.ai',
-  'opencode.ai', 'crof.ai', 'global.ocenza.com', 'token-plan-sgp.xiaomimimo.com',
-  'integrate.api.nvidia.com', 'api.kilo.ai', 'inference-api.nousresearch.com',
-  'api.perplexity.ai', 'api.fireworks.ai', 'api.openadapter.in',
-  'www.codebuff.com', 'api.commandcode.ai', 'cloudcode-pa.googleapis.com',
-  'translate.googleapis.com',
-]);
+// ==================== HOMELAB DEPLOYMENT LOCK ====================
+// This fork talks to exactly one upstream: the in-cluster LiteLLM proxy
+// (OpenAI-compatible). It is reachable only on the k8s pod network, via a
+// ClusterIP service name that never resolves outside the cluster, so plain http
+// is acceptable. Every other provider is removed from PROVIDERS below, and this
+// URL is the only one fetchWithRetry will accept, so no code path in this file
+// can reach any other host.
+export const LITELLM_CHAT_URL = 'http://litellm.ai-proxy.svc.cluster.local:4000/v1/chat/completions';
+const LITELLM_ORIGIN = new URL(LITELLM_CHAT_URL).origin;
 
-// Local inference endpoints (Ollama, LM Studio, vLLM) listen on plain http over
-// loopback. Loopback addresses can never reach an external network, so allowing
-// them does not weaken the SSRF protection that the HTTPS + allowlist rule
-// provides for remote providers.
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '0.0.0.0', '[::1]', '::1']);
+// The two LiteLLM-backed provider slots. Their ids are kept from upstream
+// ('openai', 'vllm') so the homelab ConfigMap (STEALTHHUMANIZER_PROVIDER,
+// NEXT_PUBLIC_DEFAULT_PROVIDER) keeps working unchanged.
+export const LITELLM_PROVIDER_IDS: readonly ModelProvider[] = ['openai', 'vllm'];
 
 function sanitizeUrl(input: string): string {
   const parsed = new URL(input);
-  if (LOOPBACK_HOSTS.has(parsed.hostname)) {
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new Error(`Loopback URL must be http or https, got: ${parsed.protocol}`);
-    }
-    return parsed.href;
-  }
-  if (parsed.protocol !== 'https:') {
-    throw new Error(`Only HTTPS is allowed, got: ${parsed.protocol}`);
-  }
-  if (!ALLOWED_HOSTS.has(parsed.hostname)) {
-    throw new Error(`Host not in allowlist: ${parsed.hostname}`);
+  if (parsed.origin !== LITELLM_ORIGIN) {
+    throw new Error(`Outbound requests are limited to the homelab LiteLLM proxy; refused: ${parsed.origin}`);
   }
   return parsed.href;
 }
@@ -109,7 +97,7 @@ export async function fetchWithRetry(
       clearTimeout(timeout);
       if (err instanceof Error && err.name === 'AbortError') {
         lastError = new Error(
-          `The provider took over ${Math.round(timeoutMs / 1000)}s to respond and was stopped to avoid a gateway timeout. Try a shorter text, a faster model, or Rudra's Free Usage Model.`
+          `The provider took over ${Math.round(timeoutMs / 1000)}s to respond and was stopped to avoid a gateway timeout. Try a shorter text or the other model.`
         );
       } else {
         lastError = err instanceof Error ? err : new Error('Network error');
@@ -123,7 +111,7 @@ export async function fetchWithRetry(
 
 // ==================== PROVIDER CONFIGURATIONS ====================
 
-export const PROVIDERS: Provider[] = [
+const ALL_PROVIDERS: Provider[] = [
   {
     id: 'rudra-free',
     name: "Rudra's Free Usage Model",
@@ -169,15 +157,14 @@ export const PROVIDERS: Provider[] = [
   },
   {
     id: 'openai',
-    name: 'OpenAI GPT',
-    description: 'Industry-leading AI, excellent quality for complex texts',
-    free: false,
-    apiUrl: 'https://api.openai.com/v1/chat/completions',
-    getApiKeyUrl: 'https://platform.openai.com/api-keys',
-    docsUrl: 'https://developers.openai.com/api/docs/models',
-    defaultModel: 'gpt-6-luna',
-    models: ['gpt-6-luna', 'gpt-6-sol', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5-mini', 'gpt-4o'],
-    placeholder: 'sk-...',
+    name: 'Homelab LiteLLM (chat-extract)',
+    description: 'Pre-configured homelab LiteLLM proxy, role alias chat-extract. No API key needed.',
+    free: true,
+    apiUrl: LITELLM_CHAT_URL,
+    getApiKeyUrl: '',
+    defaultModel: 'chat-extract',
+    models: ['chat-extract'],
+    placeholder: 'pre-configured',
   },
   {
     id: 'claude',
@@ -642,14 +629,14 @@ export const PROVIDERS: Provider[] = [
   },
   {
     id: 'vllm',
-    name: 'vLLM (Local/Self-hosted)',
-    description: 'Standard self-hosted vLLM or OpenAI-compatible instance (default: http://localhost:8000/v1).',
+    name: 'Homelab LiteLLM (chat-synth)',
+    description: 'Pre-configured homelab LiteLLM proxy, role alias chat-synth. No API key needed.',
     free: true,
-    apiUrl: 'http://localhost:8000/v1/chat/completions',
-    getApiKeyUrl: 'http://localhost:8000',
-    defaultModel: 'default',
-    models: ['default'],
-    placeholder: 'vllm',
+    apiUrl: LITELLM_CHAT_URL,
+    getApiKeyUrl: '',
+    defaultModel: 'chat-synth',
+    models: ['chat-synth'],
+    placeholder: 'pre-configured',
   },
   {
     id: 'opencode-zen-anthropic',
@@ -700,6 +687,12 @@ export const PROVIDERS: Provider[] = [
     placeholder: '',
   },
 ];
+
+// Homelab deployment lock: only the LiteLLM slots exist as far as the app, the
+// UI and the CLI are concerned. getProvider() returns undefined for every other
+// id, so generateWithProvider() rejects them ("Unknown provider"). The upstream
+// entries above are kept unmodified to keep future upstream merges small.
+export const PROVIDERS: Provider[] = ALL_PROVIDERS.filter((p) => LITELLM_PROVIDER_IDS.includes(p.id));
 
 // Providers safe to surface in the browser UI. CLI-only runners are excluded:
 // they spawn a local subprocess on the server, so they must never be selectable
@@ -1281,7 +1274,7 @@ export async function generateWithProvider(
 
     case 'openai':
       return openAICompatibleGenerate(
-        'https://api.openai.com/v1/chat/completions',
+        LITELLM_CHAT_URL,
         apiKey, systemPrompt, fullUserPrompt, model, options, extras
       );
 
@@ -1447,7 +1440,7 @@ export async function generateWithProvider(
 
     case 'vllm':
       return openAICompatibleGenerate(
-        'http://localhost:8000/v1/chat/completions',
+        LITELLM_CHAT_URL,
         apiKey || 'vllm', systemPrompt, fullUserPrompt, model, options, extras
       );
 

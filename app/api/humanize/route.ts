@@ -11,6 +11,7 @@ import { calibrateWithCorpus } from '@/lib/detector';
 import { chainModels } from '@/lib/chain';
 import { humanizeWithRudra, isRudraHumanizerConfigured } from '@/lib/server/rudra-free';
 import { runAcademicInversion } from '@/lib/academic-inversion';
+import { resolveProvider, resolveChain } from '@/lib/server/resolve-provider';
 import { applyHumanizeTransforms } from '@/lib/humanize-transforms';
 import {
   appendAuditLog,
@@ -95,11 +96,10 @@ export async function POST(request: NextRequest) {
     }
 
     const {
-      text, style, model: requestedModel, apiKey,
+      text, style, model: requestedModel,
       targetScore, language, writingSample,
             postprocess: enablePostprocess = true,
-      chainModels: chainModelIds = [],
-      apiKeys: extraApiKeys = {},
+      chainModels: requestedChain = [],
       batchTexts = [],
       freezeWords = '',
       synonymIntensity = 15,
@@ -113,10 +113,16 @@ export async function POST(request: NextRequest) {
       ? (requestIntensity as Intensity)
       : (style === 'stealth' ? 'aggressive' : 'light');
 
-    const defaultModel = (!requestedModel && !apiKey) ? 'rudra-free' : (process.env.STEALTHHUMANIZER_PROVIDER || 'rudra-free');
-    const model = (requestedModel || defaultModel) as ModelProvider;
+    // Homelab deployment: LiteLLM slots only, server-held key (body apiKey/apiKeys ignored).
+    const resolved = resolveProvider(requestedModel);
+    if (!resolved.ok) return NextResponse.json(validationError(resolved.status === 400 ? 'invalid_input' : 'internal', resolved.error, requestId), { status: resolved.status });
+    const resolvedChain = resolveChain(requestedChain);
+    if (!resolvedChain.ok) return NextResponse.json(validationError('invalid_input', resolvedChain.error, requestId), { status: resolvedChain.status });
+    const { model, apiKey } = resolved;
+    const chainModelIds = resolvedChain.models;
+    const extraApiKeys: Record<string, string> = Object.fromEntries(chainModelIds.map((id) => [id, apiKey]));
     const resolvedStyle = (style || 'humanize') as StylePreset;
-    const resolvedApiKey = apiKey || '';
+    const resolvedApiKey = apiKey;
     if (!text) return NextResponse.json(validationError('invalid_input', 'Missing required fields', requestId), { status: 400 });
     // "Rudra's Free Usage Model" and "Stealth Pro Academic" need no client apiKey —
     // they are pre-configured. Skip all the provider/cli/apiKey checks.

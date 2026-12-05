@@ -26,13 +26,8 @@ export async function POST(request: NextRequest) {
     logRequestError(requestId, 'unauthorized', 'Invalid API token.');
     return NextResponse.json(validationError('unauthorized', 'Invalid API token.', requestId), { status: 401 });
   }
-  const payloadApiKey = payload.apiKey;
-  const payloadModel = payload.model;
-  const providerApiKey = payloadApiKey || process.env.STEALTHHUMANIZER_PROVIDER_API_KEY || process.env.GEMINI_API_KEY;
-  const provider = payloadModel || process.env.STEALTHHUMANIZER_PROVIDER || 'gemini';
-  if (!providerApiKey) {
-    return NextResponse.json(validationError('invalid_input', 'No provider API key supplied. Pass apiKey or configure STEALTHHUMANIZER_PROVIDER_API_KEY.', requestId), { status: 400 });
-  }
+  // Homelab deployment: /api/humanize resolves the provider (LiteLLM slots only)
+  // and always uses the server-held key, so v1 forwards the payload unchanged.
 
   const forwarded = new NextRequest(request.url.replace('/api/v1/humanize', '/api/humanize'), {
     method: 'POST',
@@ -42,8 +37,6 @@ export async function POST(request: NextRequest) {
       tone: 'conversational',
       language: 'auto',
       ...payload,
-      model: provider,
-      apiKey: providerApiKey,
     }),
   });
   return humanizePost(forwarded);

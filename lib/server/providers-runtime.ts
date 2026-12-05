@@ -13,6 +13,7 @@
 import { spawn } from 'node:child_process';
 import {
   ModelProvider,
+  getProvider,
   isCliOnlyProvider,
   generateWithProvider as generateHttpProvider,
 } from '../providers';
@@ -32,6 +33,12 @@ export async function generateWithProvider(
   userPrompt: string,
   options: GenerationOptions = {},
 ): Promise<string> {
+  // Homelab deployment lock: only the LiteLLM slots in PROVIDERS may run. This
+  // check must precede the CLI-runner branches below, which dispatch by id and
+  // would otherwise spawn a local claude/codex binary.
+  if (!getProvider(provider)) {
+    throw new Error(`Provider "${provider}" is not enabled on this deployment.`);
+  }
   if (provider === 'claude-code') {
     const fullUserPrompt = `Text to humanize:\n\n${userPrompt}`;
     return claudeCodeGenerate(systemPrompt, fullUserPrompt, { model: options.model });

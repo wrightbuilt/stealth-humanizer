@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getProvider, isCliOnlyProvider } from '@/lib/providers';
+import { getProvider } from '@/lib/providers';
 import { generateWithProvider } from '@/lib/server/providers-runtime';
 import { GRAMMAR_CHECK_SYSTEM_PROMPT } from '@/lib/prompts';
 import { checkGrammarLocally, normalizeGrammarPayload, parseFirstJsonObject } from '@/lib/grammar';
-import { grammarCheckWithRudra, isRudraHumanizerConfigured } from '@/lib/server/rudra-free';
+import { resolveProvider } from '@/lib/server/resolve-provider';
 import { ModelProvider } from '@/lib/types';
 import { checkRateLimit } from '@/lib/rate-limit';
 import { grammarSchema, logRequestError, parseJsonBody, validationError } from '@/lib/validation';
@@ -25,50 +25,18 @@ export async function POST(request: NextRequest) {
         { status: 429 },
       );
     }
-    const { text, model, apiKey } = parsedRequest.data;
+    const { text, model: requestedModel } = parsedRequest.data;
 
-    if (!model || (!apiKey && model !== 'rudra-free')) {
-      const local = checkGrammarLocally(text);
-      return NextResponse.json({ success: true, ...local, warning: 'No model/API key supplied; used the local grammar fallback.' });
-    }
-
-    if (isCliOnlyProvider(model as ModelProvider)) {
-      return NextResponse.json(validationError('invalid_input', `Provider "${model}" is a local CLI runner and is not available over the web API. Use the stealthhumanizer CLI.`, requestId), { status: 400 });
-    }
-
-    // Stealth Pro Academic & Privacy Mode: deterministic local grammar check
-    // (these engines do not use an external LLM JSON grammar endpoint).
-    if (model === 'pro-academic' || model === 'privacy') {
+    // Privacy Mode: deterministic local grammar check, no LLM call.
+    if (requestedModel === 'privacy') {
       const local = checkGrammarLocally(text);
       return NextResponse.json({ success: true, ...local, source: 'local' });
     }
 
-    // Rudra's Free Usage Model: run the hosted gemma grammar fixer on the VPS
-    // (no provider API key needed), falling back to the local checker.
-    if (model === 'rudra-free') {
-      if (!isRudraHumanizerConfigured()) {
-        const local = checkGrammarLocally(text);
-        return NextResponse.json({ success: true, ...local, warning: 'Rudra Free model is not configured on the server; used the local grammar fallback.' });
-      }
-      try {
-        const rudra = await grammarCheckWithRudra(text);
-        const parsed = normalizeGrammarPayload(null, rudra.corrected, 'llm');
-        // The LLM returns the full corrected text, not an issue list — present
-        // it as a single phrasing fix so the UI has something to show.
-        const correctedText = parsed?.correctedText || rudra.corrected;
-        const issues = correctedText.trim() !== text.trim()
-          ? [{ type: 'phrasing' as const, original: text.slice(0, 120), suggestion: correctedText.slice(0, 120) + (correctedText.length > 120 ? '…' : ''), explanation: `Grammar-corrected by ${rudra.model}.` }]
-          : [];
-        return NextResponse.json({ success: true, issues, correctedText, source: 'llm' });
-      } catch (err: unknown) {
-        const local = checkGrammarLocally(text);
-        return NextResponse.json({
-          success: true,
-          ...local,
-          warning: err instanceof Error ? `Rudra grammar check failed; used local fallback. ${err.message}` : 'Rudra grammar check failed; used local fallback.',
-        });
-      }
-    }
+    // Homelab deployment: LiteLLM slots only, server-held key (body apiKey ignored).
+    const resolved = resolveProvider(requestedModel);
+    if (!resolved.ok) return NextResponse.json(validationError(resolved.status === 400 ? 'invalid_input' : 'internal', resolved.error, requestId), { status: resolved.status });
+    const { model, apiKey } = resolved;
 
     try {
       const providerInfo = getProvider(model as ModelProvider);

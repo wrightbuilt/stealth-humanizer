@@ -1,14 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getRehumanizePrompt } from '@/lib/prompts';
-import { getProvider, isCliOnlyProvider } from '@/lib/providers';
+import { getProvider } from '@/lib/providers';
 import { generateWithProvider } from '@/lib/server/providers-runtime';
 import { postprocess } from '@/lib/postprocess';
 import { detectAI } from '@/lib/detector';
 import { ModelProvider, StylePreset } from '@/lib/types';
 import { chooseImprovedRewrite, parseRehumanizedLines, replaceSentencesInText } from '@/lib/rehumanize';
 import { checkRateLimit } from '@/lib/rate-limit';
-import { humanizeWithRudra } from '@/lib/server/rudra-free';
-import { refineAcademicSentences } from '@/lib/academic-inversion';
+import { resolveProvider } from '@/lib/server/resolve-provider';
 
 const _VALID_STYLES = ['academic', 'business', 'creative', 'casual', 'technical', 'humanize', 'professional'];
 
@@ -31,24 +30,26 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, error: 'Request body too large.' }, { status: 413 });
     }
 
-    const { flaggedSentences, style, model, apiKey, fullText} = await request.json();
+    const body = await request.json();
+    const { flaggedSentences, style, fullText } = body;
 
     // Input validation
     if (!Array.isArray(flaggedSentences) || flaggedSentences.length === 0) {
       return NextResponse.json({ success: false, error: 'flaggedSentences is required' }, { status: 400 });
     }
-    const isFreeOrLocal = model === 'rudra-free' || model === 'pro-academic' || model === 'privacy' || model === 'ollama' || model === 'lmstudio' || model === 'vllm';
-    if (!model || (!apiKey && !isFreeOrLocal)) {
-      return NextResponse.json({ success: false, error: 'API key is required for this provider' }, { status: 400 });
+    // Privacy Mode is the offline local rewrite (no LLM). Everything else must be
+    // a LiteLLM slot with the server-held key (body apiKey ignored).
+    let model = 'privacy';
+    let apiKey = '';
+    if (body.model !== 'privacy') {
+      const resolved = resolveProvider(body.model);
+      if (!resolved.ok) return NextResponse.json({ success: false, error: resolved.error }, { status: resolved.status });
+      ({ model, apiKey } = resolved);
     }
     if (fullText && typeof fullText === 'string' && fullText.length > 50000) {
       return NextResponse.json({ success: false, error: 'fullText exceeds 50,000 character limit' }, { status: 400 });
     }
 
-
-    if (isCliOnlyProvider(model as ModelProvider)) {
-      return NextResponse.json({ success: false, error: `Provider "${model}" is a local CLI runner and is not available over the web API. Use the stealthhumanizer CLI.` }, { status: 400 });
-    }
 
     const cleanFlagged = flaggedSentences
       .filter((sentence): sentence is string => typeof sentence === 'string')
@@ -67,17 +68,7 @@ export async function POST(request: NextRequest) {
     let usedFallback = false;
 
     try {
-      if (model === 'pro-academic') {
-        // Pro Academic Inversion path: multi-candidate nominalization de-symmetrization
-        // and cross-lingual adversarial pivot (no API key needed).
-        rawRewrites = await refineAcademicSentences(cleanFlagged, fullText);
-      } else if (model === 'rudra-free') {
-        // Self-trained model path: rewrite each flagged sentence on the
-        // hosted VPS ensemble (no provider API key needed).
-        rawRewrites = await Promise.all(
-          cleanFlagged.map(s => humanizeWithRudra(s).then(r => r.text).catch(() => '')),
-        );
-      } else if (model === 'privacy') {
+      if (model === 'privacy') {
         // Offline privacy mode fallback
         rawRewrites = cleanFlagged.map((s, i) => chooseImprovedRewrite(s, undefined, i, style));
       } else {
