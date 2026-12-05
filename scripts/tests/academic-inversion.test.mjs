@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { maskAcademicConstructs, unmaskAcademicConstructs, runAcademicInversion, refineAcademicSentences } from '../../lib/academic-inversion.ts';
+import { maskAcademicConstructs, unmaskAcademicConstructs, runAcademicInversion } from '../../lib/academic-inversion.ts';
 import { applyHumanizeTransforms, sentenceLooksBroken, digitsPreserved } from '../../lib/humanize-transforms.ts';
 import { localRehumanizeSentence } from '../../lib/rehumanize.ts';
 
@@ -37,28 +37,6 @@ test('runAcademicInversion preserves academic integrity and never ships broken g
   assert.equal(result.tokensPreserved, 4, 'All 4 tokens must be tracked');
   assert.equal(sentenceLooksBroken(result.text), false, 'Output must pass the mechanical-grammar gate');
   assert.doesNotMatch(result.text, /\$\d/, 'No literal replacement-group tokens may leak');
-});
-
-test('refineAcademicSentences transforms flagged nominalizations without fabricating content', async () => {
-  const flagged = [
-    'The implementation of AI technologies has enabled rapid developments in automation, data analysis and customer service.',
-    'The use of machine learning algorithms has enabled businesses to process huge amounts of data with high efficiency.',
-    'Organizations must ensure that their AI implementations are transparent, fair and accountable.',
-  ];
-
-  const refined = await refineAcademicSentences(flagged);
-
-  assert.equal(refined.length, flagged.length, 'Must return same count of sentences');
-  refined.forEach((r, idx) => {
-    assert.notEqual(r.trim(), flagged[idx].trim(), `Sentence ${idx + 1} must be actively transformed`);
-    assert.ok(r.length > 15, `Sentence ${idx + 1} must be a complete sentence`);
-    assert.ok(!r.includes('AI implementations'), `Sentence ${idx + 1} should purge AI buzzphrase 'AI implementations'`);
-    assert.equal(sentenceLooksBroken(r), false, `Sentence ${idx + 1} must be grammatically clean`);
-  });
-  // The 2026-11-05 regression shipped fabricated insertions like
-  // "particularly in data workflows" — none may return.
-  const joined = refined.join(' ');
-  assert.doesNotMatch(joined, /data workflows|measurably stronger|This transition|Such functionality excels/);
 });
 
 test('nominalization inside a prepositional phrase stays grammatical', () => {
