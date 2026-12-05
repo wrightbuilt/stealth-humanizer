@@ -1,15 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getRehumanizePrompt } from '@/lib/prompts';
-import { getProvider } from '@/lib/providers';
-import { resolveProvider } from '@/lib/server/resolve-provider';
+import { getProvider, isCliOnlyProvider } from '@/lib/providers';
 import { generateWithProvider } from '@/lib/server/providers-runtime';
 import { postprocess } from '@/lib/postprocess';
 import { detectAI } from '@/lib/detector';
 import { ModelProvider, StylePreset } from '@/lib/types';
 import { chooseImprovedRewrite, parseRehumanizedLines, replaceSentencesInText } from '@/lib/rehumanize';
 import { checkRateLimit } from '@/lib/rate-limit';
+import { humanizeWithRudra } from '@/lib/server/rudra-free';
+import { refineAcademicSentences } from '@/lib/academic-inversion';
 
-const VALID_STYLES = ['academic', 'business', 'creative', 'casual', 'technical', 'humanize', 'professional'];
+const _VALID_STYLES = ['academic', 'business', 'creative', 'casual', 'technical', 'humanize', 'professional'];
 
 
 export async function POST(request: NextRequest) {
@@ -30,18 +31,23 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, error: 'Request body too large.' }, { status: 413 });
     }
 
-    const body = await request.json();
-    const { flaggedSentences, style, fullText } = body;
-    const resolved = resolveProvider(body.model, body.apiKey);
-    if (!resolved.ok) return NextResponse.json({ success: false, error: resolved.error }, { status: resolved.status });
-    const { model, apiKey } = resolved;
+    const { flaggedSentences, style, model, apiKey, fullText} = await request.json();
 
     // Input validation
     if (!Array.isArray(flaggedSentences) || flaggedSentences.length === 0) {
       return NextResponse.json({ success: false, error: 'flaggedSentences is required' }, { status: 400 });
     }
+    const isFreeOrLocal = model === 'rudra-free' || model === 'pro-academic' || model === 'privacy' || model === 'ollama' || model === 'lmstudio' || model === 'vllm';
+    if (!model || (!apiKey && !isFreeOrLocal)) {
+      return NextResponse.json({ success: false, error: 'API key is required for this provider' }, { status: 400 });
+    }
     if (fullText && typeof fullText === 'string' && fullText.length > 50000) {
       return NextResponse.json({ success: false, error: 'fullText exceeds 50,000 character limit' }, { status: 400 });
+    }
+
+
+    if (isCliOnlyProvider(model as ModelProvider)) {
+      return NextResponse.json({ success: false, error: `Provider "${model}" is a local CLI runner and is not available over the web API. Use the stealthhumanizer CLI.` }, { status: 400 });
     }
 
     const cleanFlagged = flaggedSentences
@@ -61,24 +67,39 @@ export async function POST(request: NextRequest) {
     let usedFallback = false;
 
     try {
-      const rehumanizePrompt = getRehumanizePrompt(cleanFlagged, style || 'humanize');
-      const contextPrompt = fullText
-        ? `${rehumanizePrompt}\n\nFULL TEXT CONTEXT (do not rewrite all of this; only rewrite the numbered flagged sentences above):\n"""\n${String(fullText).slice(0, 6000)}\n"""`
-        : rehumanizePrompt;
-      const result = await generateWithProvider(model as ModelProvider, apiKey, contextPrompt, '', {
-        model: modelId,
-        temperature: 0.95,
-        topP: 0.95,
-        maxTokens: Math.min(4096, Math.max(1024, cleanFlagged.join(' ').length * 2)),
-      });
-      rawRewrites = parseRehumanizedLines(result);
+      if (model === 'pro-academic') {
+        // Pro Academic Inversion path: multi-candidate nominalization de-symmetrization
+        // and cross-lingual adversarial pivot (no API key needed).
+        rawRewrites = await refineAcademicSentences(cleanFlagged, fullText);
+      } else if (model === 'rudra-free') {
+        // Self-trained model path: rewrite each flagged sentence on the
+        // hosted VPS ensemble (no provider API key needed).
+        rawRewrites = await Promise.all(
+          cleanFlagged.map(s => humanizeWithRudra(s).then(r => r.text).catch(() => '')),
+        );
+      } else if (model === 'privacy') {
+        // Offline privacy mode fallback
+        rawRewrites = cleanFlagged.map((s, i) => chooseImprovedRewrite(s, undefined, i, style));
+      } else {
+        const rehumanizePrompt = getRehumanizePrompt(cleanFlagged, style || 'humanize');
+        const contextPrompt = fullText
+          ? `${rehumanizePrompt}\n\nFULL TEXT CONTEXT (do not rewrite all of this; only rewrite the numbered flagged sentences above):\n"""\n${String(fullText).slice(0, 6000)}\n"""`
+          : rehumanizePrompt;
+        const result = await generateWithProvider(model as ModelProvider, apiKey, contextPrompt, '', {
+          model: modelId,
+          temperature: 0.95,
+          topP: 0.95,
+          maxTokens: Math.min(4096, Math.max(1024, cleanFlagged.join(' ').length * 2)),
+        });
+        rawRewrites = parseRehumanizedLines(result);
+      }
     } catch {
       usedFallback = true;
     }
 
     const replacements = cleanFlagged.map((original, index) => ({
       original,
-      replacement: chooseImprovedRewrite(original, rawRewrites[index], index),
+      replacement: chooseImprovedRewrite(original, rawRewrites[index], index, style),
     }));
     usedFallback = usedFallback || replacements.some((item, index) => item.replacement !== rawRewrites[index]);
 
@@ -125,6 +146,7 @@ export async function POST(request: NextRequest) {
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Internal error';
-    return NextResponse.json({ success: false, error: process.env.NODE_ENV === 'development' ? message : 'Internal error' }, { status: 500 });
+    const isActionable = /timeout|timed out|unreachable|502|503|504|400|401|403|404|429|API error|quota|rate limit|unauthorized|forbidden|invalid api key/i.test(message);
+    return NextResponse.json({ success: false, error: (isActionable || process.env.NODE_ENV === 'development') ? message : 'Internal error' }, { status: 500 });
   }
 }

@@ -1,8 +1,15 @@
 import { detectAI } from './detector';
+import { applyHumanizeTransforms } from './humanize-transforms';
 
 // Conservative AI-phrase replacements for the offline re-humanize fallback.
 // Each maps to a clean, grammatical replacement (never an empty string, which
 // left dangling commas / lowercase sentence starts). Word-boundary safe.
+//
+// 2026-11-05: entries that fabricated context ("particularly in data
+// workflows", "achieving measurably stronger outcomes"), remapped verbs
+// ("has enabled" -> "accelerates"), or corrupted technical meaning
+// ("accuracy" -> "precision") were removed — nominalization inversions now
+// live in lib/humanize-transforms.ts, position-aware and verb-preserving.
 const AI_PHRASE_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\bFurthermore,?\s*/gi, 'Also, '],
   [/\bMoreover,?\s*/gi, 'Additionally, '],
@@ -16,9 +23,11 @@ const AI_PHRASE_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\bfacilitates?\b/gi, 'helps'],
   [/\butilizes?\b/gi, 'uses'],
   [/\bleverages?\b/gi, 'uses'],
-  [/\boptimi[sz]e[ds]?\b/gi, 'improve'],
+  [/\bleveraging\b/gi, 'using'],
+  [/\boptimi[sz]e[ds]?\b/gi, 'refine'],
   [/\bcomprehensive\b/gi, 'thorough'],
-  [/\bsignificant(?:ly)?\b/gi, 'notable'],
+  // "statistically significant" is a technical term — never swap it.
+  [/\b(?<!statistically )significant(?:ly)?\b/gi, 'notable'],
   [/\bsubstantial(?:ly)?\b/gi, 'considerable'],
   [/\bvarious\b/gi, 'different'],
   [/\bnumerous\b/gi, 'many'],
@@ -29,6 +38,7 @@ const AI_PHRASE_REPLACEMENTS: Array<[RegExp, string]> = [
   [/\bare able to\b/gi, 'can'],
   [/\bdemonstrates?\b/gi, 'shows'],
   [/\bin the modern era\b/gi, 'today'],
+  [/\bAI implementations\b/gi, 'AI deployments'],
 ];
 
 export function splitIntoSentencesStable(text: string): string[] {
@@ -87,7 +97,7 @@ function splitLongSentence(sentence: string): string {
   return `${first}. ${capitalizeStart(tail)}`;
 }
 
-export function localRehumanizeSentence(sentence: string, _index = 0): string {
+export function localRehumanizeSentence(sentence: string, _index = 0, opts?: { style?: string }): string {
   let rewritten = sentence.trim();
   for (const [pattern, replacement] of AI_PHRASE_REPLACEMENTS) {
     rewritten = rewritten.replace(pattern, replacement);
@@ -101,8 +111,22 @@ export function localRehumanizeSentence(sentence: string, _index = 0): string {
     .replace(/,\s+([.!?])/g, '$1')
     .trim();
 
+  // Shared register-aware pass: adds contractions only for non-formal styles,
+  // and (when nothing above changed the sentence) applies a bounded
+  // adverb-only variation instead of the old random synonym roulette.
+  rewritten = applyHumanizeTransforms(rewritten, { style: opts?.style, maxAdverbSwaps: 1 });
+
   rewritten = splitLongSentence(rewritten);
   rewritten = capitalizeStart(rewritten);
+
+  // If sentence has 12-22 words and ends with period and has no em-dash or parentheses,
+  // insert a natural cadence em-dash or rhythm adjustment if it splits cleanly.
+  const words = rewritten.split(/\s+/);
+  if (words.length >= 12 && words.length <= 22 && !/[—()\[\]]/.test(rewritten)) {
+    if (/,\s*(?:allowing|helping|especially|particularly)\b/i.test(rewritten)) {
+      rewritten = rewritten.replace(/,\s*(allowing|helping|especially|particularly)\b/i, ' — $1');
+    }
+  }
 
   // Fragment guard: if the rewrite collapsed to something too short or empty,
   // fall back to the original sentence rather than emit a broken one.
@@ -125,8 +149,13 @@ function scoreSentence(text: string): number {
  * Prefers the LLM rewrite on near-ties (it reads more naturally), and never
  * returns a candidate that is identical to the original or a fragment.
  */
-export function chooseImprovedRewrite(original: string, llmRewrite: string | undefined, index = 0): string {
-  const fallback = localRehumanizeSentence(original, index);
+export function chooseImprovedRewrite(
+  original: string,
+  llmRewrite: string | undefined,
+  index = 0,
+  style?: string
+): string {
+  const fallback = localRehumanizeSentence(original, index, { style });
   const originalScore = scoreSentence(original);
 
   // Completeness check: candidate must have ending punctuation and 4+ words

@@ -14,7 +14,6 @@ import Toast from '@/components/Toast';
 import Footer from '@/components/Footer';
 import { Toast as ToastType, Tab } from '@/lib/types';
 import { getTheme, setTheme as saveTheme, hasVisited, markVisited } from '@/lib/storage';
-import { useAllowByo } from '@/lib/use-allow-byo';
 
 function HeroSection() {
   const scrollToHumanizer = () => {
@@ -32,14 +31,14 @@ function HeroSection() {
       <div className="relative container mx-auto px-4 max-w-7xl text-center">
         <div className="animate-fade-in-up">
           <div className="inline-flex items-center gap-2 px-5 py-2 rounded-full bg-accent-500/10 border border-accent-500/20 text-accent-400 text-sm mb-8 backdrop-blur-sm">
-            <Sparkles className="w-4 h-4" /> Free & Open Source — Homelab · Pocket ID protected
+            <Sparkles className="w-4 h-4" /> Free & Open Source — No Login Required
           </div>
           <h1 className="text-5xl md:text-7xl font-extrabold text-white mb-6 leading-[1.1] tracking-tight">
             Transform <span className="hero-gradient">AI Text</span> Into<br />
             <span className="hero-gradient">Natural</span> Writing
           </h1>
           <p className="text-lg md:text-xl text-dark-300 max-w-2xl mx-auto mb-10 leading-relaxed">
-            Homelab-hosted. Pocket ID protected. Routed through the internal LiteLLM proxy. Style-aware rewriting with multi-pass ninja mode.
+            Free. No login. <strong className="text-dark-200">35 AI providers</strong>. Style-aware rewriting with multi-pass ninja mode.
           </p>
         </div>
 
@@ -142,7 +141,7 @@ function TrustBadges() {
       <div className="container mx-auto px-4 max-w-7xl text-center">
         <div className="flex flex-wrap justify-center gap-3 text-xs text-dark-500">
           <span className="px-4 py-2 rounded-full glass-card hover:border-accent-500/30 transition-colors">&#x1f512; 100% Private</span>
-          <span className="px-4 py-2 rounded-full glass-card hover:border-accent-500/30 transition-colors">&#x26a1; Homelab · Pocket ID protected</span>
+          <span className="px-4 py-2 rounded-full glass-card hover:border-accent-500/30 transition-colors">&#x26a1; No Login Required</span>
           <span className="px-4 py-2 rounded-full glass-card hover:border-accent-500/30 transition-colors">&#x1f310; Open Source (MIT)</span>
           <span className="px-4 py-2 rounded-full glass-card hover:border-accent-500/30 transition-colors">&#x1f4e6; Self-Hostable</span>
           <span className="px-4 py-2 rounded-full glass-card hover:border-accent-500/30 transition-colors">&#x1f916; Chrome Extension</span>
@@ -203,7 +202,6 @@ export default function Home() {
   const [theme, setThemeState] = useState<'dark' | 'light'>('dark');
   const [toasts, setToasts] = useState<ToastType[]>([]);
   const [isReturningUser, setIsReturningUser] = useState(false);
-  const allowByo = useAllowByo();
 
   useEffect(() => {
     const saved = getTheme();
@@ -241,7 +239,7 @@ export default function Home() {
           <main className={`container mx-auto px-4 py-6 max-w-7xl ${isReturningUser ? 'pt-24' : ''}`} id="humanizer-section">
             <Humanizer showToast={showToast} onGoToSettings={() => setActiveTab('settings')} isFirstVisit={!isReturningUser} />
           </main>
-          {allowByo && !isReturningUser && <GroqFreeGuide />}
+          {!isReturningUser && <GroqFreeGuide />}
           {!isReturningUser && <TrustBadges />}
         </>
       )}

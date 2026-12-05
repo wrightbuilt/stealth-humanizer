@@ -3,7 +3,7 @@ import { detectAI } from '@/lib/detector';
 import { postprocess } from '@/lib/postprocess';
 import { getSystemPrompt } from '@/lib/prompts';
 import { generateWithProvider } from '@/lib/server/providers-runtime';
-import { resolveProvider } from '@/lib/server/resolve-provider';
+import { isCliOnlyProvider } from '@/lib/providers';
 import { asyncMapConcurrent } from '@/lib/batch';
 import { checkRateLimit } from '@/lib/rate-limit';
 
@@ -29,10 +29,14 @@ export async function POST(request: NextRequest) {
     }
 
     const body = await request.json();
-    const { texts, style = 'humanize' } = body;
-    const resolved = resolveProvider(body.model, body.apiKey);
-    if (!resolved.ok) return NextResponse.json({ success: false, error: resolved.error }, { status: resolved.status });
-    const { model, apiKey } = resolved;
+    const { texts, style = 'humanize', model, apiKey } = body;
+
+    if (!model || !apiKey) {
+      return NextResponse.json({ success: false, error: 'Missing required fields: model and apiKey' }, { status: 400 });
+    }
+    if (isCliOnlyProvider(model)) {
+      return NextResponse.json({ success: false, error: `Provider "${model}" is a local CLI runner and is not available over the web API. Use the stealthhumanizer CLI.` }, { status: 400 });
+    }
 
     if (!Array.isArray(texts) || texts.length === 0) {
       return NextResponse.json({ success: false, error: 'texts must be a non-empty array' }, { status: 400 });
