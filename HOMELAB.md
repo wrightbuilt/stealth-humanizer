@@ -49,6 +49,7 @@ Also grep for new `fetch(` call sites and external URLs.
 ## Releasing
 
 1. Set `version` in `package.json` (and the lockfile: `npm version X.Y.Z --no-git-tag-version`) and merge.
-2. Push tag `vX.Y.Z` on that commit. CI checks the tag matches `package.json`,
+2. Push tag `stealth-humanizer@X.Y.Z` on that commit (not `vX.Y.Z`: this repo carries
+   upstream's `v*` tags). CI checks the tag matches `package.json`,
    publishes `:X.Y.Z` and `:sha-<commit>`, and creates the GitHub release with
    the image index digest.
