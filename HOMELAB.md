@@ -47,6 +47,10 @@ rejected with 400 and hidden.
   (opt-in, see above) instead of upstream's unofficial GTX endpoint.
 - `app/page.tsx` (server) passes `academicEnabled` to `components/HomePage.tsx`
   (upstream's client `app/page.tsx`, moved).
+- `lib/postprocess.ts`: `scrubAIText` keeps only its cliché scrub. Upstream's
+  pronoun-transform list (I -> "the writer", you -> "readers", ...) is removed:
+  it broke grammar ("The writer'm") and erased the author's person.
+  `tests/unit/scrub-ai-text.test.ts` pins this; re-check it on upstream syncs.
 - UI: `components/Humanizer.tsx`, `BatchHumanizer.tsx`, `Settings.tsx`,
   `Footer.tsx`, `app/page.tsx`; CSP in `next.config.js` (`connect-src 'self'`).
 - `tests/unit/homelab-lock.test.ts`, `tests/unit/academic-translate.test.ts`: the contract as tests.
