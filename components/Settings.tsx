@@ -26,11 +26,21 @@ export default function Settings({ academicEnabled = false }: SettingsProps) {
       <div className="bg-dark-800/50 border border-dark-700/50 rounded-xl p-4 flex items-start gap-3">
         <Shield className="w-5 h-5 text-accent-400 flex-shrink-0 mt-0.5" />
         <div>
-          <p className="text-sm text-dark-200">AI models run through the homelab LiteLLM proxy. No API key is needed.</p>
-          <p className="text-xs text-dark-400 mt-1">
-            Text is sent only to the in-cluster proxy; no external AI providers or detectors are used.
-            {academicEnabled && ' Stealth Pro Academic additionally sends text to the Google Cloud Translation API.'}
-          </p>
+          {academicEnabled ? (
+            <>
+              <p className="text-sm text-dark-200">No API key is needed.</p>
+              <p className="text-xs text-dark-400 mt-1">
+                The Homelab LiteLLM models send text only to the in-cluster LiteLLM proxy.
+                Stealth Pro Academic sends text to the Google Cloud Translation API.
+                No other external AI providers or detectors are used.
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="text-sm text-dark-200">All models run through the homelab LiteLLM proxy. No API key is needed.</p>
+              <p className="text-xs text-dark-400 mt-1">Text is sent only to the in-cluster proxy; no external AI providers or detectors are used.</p>
+            </>
+          )}
         </div>
       </div>
 

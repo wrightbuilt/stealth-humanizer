@@ -12,6 +12,7 @@ vi.mock('@/lib/server/humanization-governance', async (importOriginal) => ({
 import { CLOUD_TRANSLATE_URL, runAcademicInversion } from '@/lib/academic-inversion';
 import { isAcademicEnabled, resolveProvider } from '@/lib/server/resolve-provider';
 import { POST as humanizePost } from '@/app/api/humanize/route';
+import { POST as alternativePost } from '@/app/api/alternative/route';
 import { generateWithProvider } from '@/lib/server/providers-runtime';
 
 const fetchMock = vi.fn();
@@ -105,6 +106,39 @@ describe('key set', () => {
     const data = await res.json();
     expect(data.success).not.toBe(false);
     expect(typeof data.fullText).toBe('string');
+    for (const [url] of fetchMock.mock.calls) expect(url).toBe(CLOUD_TRANSLATE_URL);
+  });
+});
+
+describe('key set: request limits and alternatives', () => {
+  beforeEach(() => vi.stubEnv('GOOGLE_TRANSLATE_API_KEY', 'test-translate-key'));
+
+  it('rejects an academic batch item over the engine limit with 400, not 500', async () => {
+    const req = new NextRequest('http://localhost/api/humanize', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': `test-${Math.random()}` },
+      body: JSON.stringify({ text: TEXT, model: 'pro-academic', batchTexts: ['abcdefg '.repeat(6_500)] }),
+    });
+    const res = await humanizePost(req);
+    expect(res.status).toBe(400);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('builds sentence alternatives from the academic engine, not the LLM prompt', async () => {
+    fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+    const original = 'The utilization of these technologies facilitates the optimization of operational workflows.';
+    const res = await alternativePost(new NextRequest('http://localhost/api/alternative', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': `test-${Math.random()}` },
+      body: JSON.stringify({ original, current: original, style: 'academic', model: 'pro-academic' }),
+    }));
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.alternatives.length).toBeGreaterThan(0);
+    for (const alt of data.alternatives) {
+      expect(alt).not.toMatch(/rewrite|sentence|instruction|alternative/i);
+      expect(alt).not.toBe(original);
+    }
     for (const [url] of fetchMock.mock.calls) expect(url).toBe(CLOUD_TRANSLATE_URL);
   });
 });
