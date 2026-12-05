@@ -31,41 +31,15 @@ import {
   digitsPreserved,
 } from './humanize-transforms';
 
-const GTX_URL = 'https://translate.googleapis.com/translate_a/single';
-
 /**
- * Translates a single text chunk using the public Google GTX endpoint.
+ * Upstream translates through the public Google GTX endpoint
+ * (translate.googleapis.com). This homelab fork must not send text to any
+ * external host, so the cross-lingual pivot is disabled: translation always
+ * fails and callers take their existing deterministic local fallback. (The
+ * 'pro-academic' provider itself is also not offered on this deployment.)
  */
-async function translateGtx(text: string, sl: string, tl: string, timeoutMs: number = 12_000): Promise<string> {
-  if (!text.trim()) return text;
-
-  const url = `${GTX_URL}?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(text)}`;
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    const res = await fetch(url, {
-      method: 'GET',
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-      },
-      signal: controller.signal,
-    });
-
-    if (!res.ok) {
-      throw new Error(`GTX translation HTTP error: ${res.status}`);
-    }
-
-    const data = await res.json();
-    if (!Array.isArray(data) || !Array.isArray(data[0])) {
-      throw new Error('Unexpected translation response structure');
-    }
-
-    return data[0].map((segment: any) => (segment && segment[0] ? segment[0] : '')).join('');
-  } finally {
-    clearTimeout(timer);
-  }
+async function translateGtx(_text: string, _sl: string, _tl: string, _timeoutMs: number = 12_000): Promise<string> {
+  throw new Error('External translation is disabled on this deployment.');
 }
 
 /**
