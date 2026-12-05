@@ -1,15 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getRehumanizePrompt } from '@/lib/prompts';
 import { getProvider } from '@/lib/providers';
-import { resolveProvider } from '@/lib/server/resolve-provider';
 import { generateWithProvider } from '@/lib/server/providers-runtime';
 import { postprocess } from '@/lib/postprocess';
 import { detectAI } from '@/lib/detector';
 import { ModelProvider, StylePreset } from '@/lib/types';
 import { chooseImprovedRewrite, parseRehumanizedLines, replaceSentencesInText } from '@/lib/rehumanize';
 import { checkRateLimit } from '@/lib/rate-limit';
+import { resolveProvider } from '@/lib/server/resolve-provider';
 
-const VALID_STYLES = ['academic', 'business', 'creative', 'casual', 'technical', 'humanize', 'professional'];
+const _VALID_STYLES = ['academic', 'business', 'creative', 'casual', 'technical', 'humanize', 'professional'];
 
 
 export async function POST(request: NextRequest) {
@@ -32,17 +32,24 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json();
     const { flaggedSentences, style, fullText } = body;
-    const resolved = resolveProvider(body.model, body.apiKey);
-    if (!resolved.ok) return NextResponse.json({ success: false, error: resolved.error }, { status: resolved.status });
-    const { model, apiKey } = resolved;
 
     // Input validation
     if (!Array.isArray(flaggedSentences) || flaggedSentences.length === 0) {
       return NextResponse.json({ success: false, error: 'flaggedSentences is required' }, { status: 400 });
     }
+    // Privacy Mode is the offline local rewrite (no LLM). Everything else must be
+    // a LiteLLM slot with the server-held key (body apiKey ignored).
+    let model = 'privacy';
+    let apiKey = '';
+    if (body.model !== 'privacy') {
+      const resolved = resolveProvider(body.model);
+      if (!resolved.ok) return NextResponse.json({ success: false, error: resolved.error }, { status: resolved.status });
+      ({ model, apiKey } = resolved);
+    }
     if (fullText && typeof fullText === 'string' && fullText.length > 50000) {
       return NextResponse.json({ success: false, error: 'fullText exceeds 50,000 character limit' }, { status: 400 });
     }
+
 
     const cleanFlagged = flaggedSentences
       .filter((sentence): sentence is string => typeof sentence === 'string')
@@ -61,24 +68,29 @@ export async function POST(request: NextRequest) {
     let usedFallback = false;
 
     try {
-      const rehumanizePrompt = getRehumanizePrompt(cleanFlagged, style || 'humanize');
-      const contextPrompt = fullText
-        ? `${rehumanizePrompt}\n\nFULL TEXT CONTEXT (do not rewrite all of this; only rewrite the numbered flagged sentences above):\n"""\n${String(fullText).slice(0, 6000)}\n"""`
-        : rehumanizePrompt;
-      const result = await generateWithProvider(model as ModelProvider, apiKey, contextPrompt, '', {
-        model: modelId,
-        temperature: 0.95,
-        topP: 0.95,
-        maxTokens: Math.min(4096, Math.max(1024, cleanFlagged.join(' ').length * 2)),
-      });
-      rawRewrites = parseRehumanizedLines(result);
+      if (model === 'privacy') {
+        // Offline privacy mode fallback
+        rawRewrites = cleanFlagged.map((s, i) => chooseImprovedRewrite(s, undefined, i, style));
+      } else {
+        const rehumanizePrompt = getRehumanizePrompt(cleanFlagged, style || 'humanize');
+        const contextPrompt = fullText
+          ? `${rehumanizePrompt}\n\nFULL TEXT CONTEXT (do not rewrite all of this; only rewrite the numbered flagged sentences above):\n"""\n${String(fullText).slice(0, 6000)}\n"""`
+          : rehumanizePrompt;
+        const result = await generateWithProvider(model as ModelProvider, apiKey, contextPrompt, '', {
+          model: modelId,
+          temperature: 0.95,
+          topP: 0.95,
+          maxTokens: Math.min(4096, Math.max(1024, cleanFlagged.join(' ').length * 2)),
+        });
+        rawRewrites = parseRehumanizedLines(result);
+      }
     } catch {
       usedFallback = true;
     }
 
     const replacements = cleanFlagged.map((original, index) => ({
       original,
-      replacement: chooseImprovedRewrite(original, rawRewrites[index], index),
+      replacement: chooseImprovedRewrite(original, rawRewrites[index], index, style),
     }));
     usedFallback = usedFallback || replacements.some((item, index) => item.replacement !== rawRewrites[index]);
 
@@ -125,6 +137,7 @@ export async function POST(request: NextRequest) {
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Internal error';
-    return NextResponse.json({ success: false, error: process.env.NODE_ENV === 'development' ? message : 'Internal error' }, { status: 500 });
+    const isActionable = /timeout|timed out|unreachable|502|503|504|400|401|403|404|429|API error|quota|rate limit|unauthorized|forbidden|invalid api key/i.test(message);
+    return NextResponse.json({ success: false, error: (isActionable || process.env.NODE_ENV === 'development') ? message : 'Internal error' }, { status: 500 });
   }
 }

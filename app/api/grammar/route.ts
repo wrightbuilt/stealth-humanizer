@@ -1,50 +1,41 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getProvider } from '@/lib/providers';
-import { resolveProvider } from '@/lib/server/resolve-provider';
 import { generateWithProvider } from '@/lib/server/providers-runtime';
 import { GRAMMAR_CHECK_SYSTEM_PROMPT } from '@/lib/prompts';
 import { checkGrammarLocally, normalizeGrammarPayload, parseFirstJsonObject } from '@/lib/grammar';
+import { resolveProvider } from '@/lib/server/resolve-provider';
 import { ModelProvider } from '@/lib/types';
 import { checkRateLimit } from '@/lib/rate-limit';
+import { grammarSchema, logRequestError, parseJsonBody, validationError } from '@/lib/validation';
 
 export async function POST(request: NextRequest) {
+  const parsedRequest = await parseJsonBody(request, grammarSchema);
+  if (!parsedRequest.ok) {
+    logRequestError(parsedRequest.requestId, parsedRequest.code, parsedRequest.message);
+    return NextResponse.json(validationError(parsedRequest.code, parsedRequest.message, parsedRequest.requestId), { status: parsedRequest.status });
+  }
+  const requestId = parsedRequest.requestId;
   try {
     // Rate limiting
     const ip = request.headers.get('x-forwarded-for') || request.headers.get('x-real-ip') || 'unknown';
     const rateLimit = checkRateLimit(ip);
     if (!rateLimit.allowed) {
       return NextResponse.json(
-        { success: false, error: 'Rate limit exceeded. Please try again later.' },
+        validationError('rate_limited', 'Rate limit exceeded. Please try again later.', requestId),
         { status: 429 },
       );
     }
+    const { text, model: requestedModel } = parsedRequest.data;
 
-    // Body size guard
-    const contentLength = parseInt(request.headers.get('content-length') || '0', 10);
-    if (contentLength > 2_000_000) {
-      return NextResponse.json({ success: false, error: 'Request body too large.' }, { status: 413 });
+    // Privacy Mode: deterministic local grammar check, no LLM call.
+    if (requestedModel === 'privacy') {
+      const local = checkGrammarLocally(text);
+      return NextResponse.json({ success: true, ...local, source: 'local' });
     }
 
-    const body = await request.json();
-    const { text } = body;
-    if (!text || typeof text !== 'string' || text.trim().length === 0) {
-      return NextResponse.json({ success: false, error: 'text is required' }, { status: 400 });
-    }
-    if (text.length > 50000) {
-      return NextResponse.json({ success: false, error: 'Text exceeds 50,000 character limit' }, { status: 400 });
-    }
-    // Honor the body-selected provider (so BYO selection applies, F11). A
-    // disallowed/unknown provider id returns the governed error (400) rather than
-    // silently degrading (F19); the local checker is the fallback only for a
-    // server-side misconfiguration (missing env key → status 500).
-    const resolved = resolveProvider(body.model, body.apiKey);
-    if (!resolved.ok) {
-      if (resolved.status === 500) {
-        const local = checkGrammarLocally(text);
-        return NextResponse.json({ success: true, ...local });
-      }
-      return NextResponse.json({ success: false, error: resolved.error }, { status: resolved.status });
-    }
+    // Homelab deployment: LiteLLM slots only, server-held key (body apiKey ignored).
+    const resolved = resolveProvider(requestedModel);
+    if (!resolved.ok) return NextResponse.json(validationError(resolved.status === 400 ? 'invalid_input' : 'internal', resolved.error, requestId), { status: resolved.status });
     const { model, apiKey } = resolved;
 
     try {
@@ -52,7 +43,7 @@ export async function POST(request: NextRequest) {
       const modelId = providerInfo?.defaultModel || model;
       const result = await generateWithProvider(
         model as ModelProvider,
-        apiKey,
+        apiKey || '',
         GRAMMAR_CHECK_SYSTEM_PROMPT,
         text,
         { temperature: 0.1, maxTokens: 2048, model: modelId }
@@ -73,6 +64,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ success: true, ...local, warning: 'Could not parse LLM grammar JSON; used local fallback.' });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Internal error';
-    return NextResponse.json({ success: false, error: process.env.NODE_ENV === 'development' ? message : 'Internal error' }, { status: 500 });
+    logRequestError(requestId, 'internal', message);
+    return NextResponse.json(validationError('internal', process.env.NODE_ENV === 'development' ? message : 'Internal error', requestId), { status: 500 });
   }
 }

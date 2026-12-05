@@ -10,6 +10,7 @@ Transform AI-generated text into natural, human-like writing using multi-pass re
 
 [![GitHub stars](https://img.shields.io/github/stars/rudra496/StealthHumanizer?style=social)](https://github.com/rudra496/StealthHumanizer/stargazers)
 [![GitHub forks](https://img.shields.io/github/forks/rudra496/StealthHumanizer?style=social)](https://github.com/rudra496/StealthHumanizer/fork)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22118705.svg)](https://doi.org/10.5281/zenodo.22118705)
 [![CI](https://github.com/rudra496/StealthHumanizer/actions/workflows/ci.yml/badge.svg)](https://github.com/rudra496/StealthHumanizer/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](http://makeapullrequest.com)
@@ -52,6 +53,21 @@ Prefer a different default? Set `NEXT_PUBLIC_DEFAULT_PROVIDER=gemini` (or any ot
 
 ---
 
+## Self-trained model + best-of-N serving (v3)
+
+Short-text humanization now runs on **our own fine-tuned model**
+([rudra496/stealthhumanizer-bart](https://huggingface.co/rudra496/stealthhumanizer-bart),
+BART-large 406M trained on ~7K real+synthetic pairs — HC3, RAID, Q1 open-access
+abstracts) instead of the third-party cive202 checkpoint.
+
+Serving uses **sampling best-of-8**: beam search collapses to generic AI-like
+output (detector ≈0.99), but sampling 8 diverse candidates and returning the
+least-AI-detected one (with an input-fidelity guard) measured **~0.38 mean
+AI-probability** on held-out pairs. Degenerate samples (glued words, duplicated
+words) are filtered and repaired before the response.
+
+Full pipeline, benchmarks and reproduction steps: [`training/TRAINING.md`](./training/TRAINING.md).
+
 ## What's new in 2.3
 
 A focused quality + reliability pass. The headline change: **the output no longer breaks.**
@@ -68,7 +84,7 @@ See the [full changelog](./CHANGELOG.md#230---2026-06-28) for details.
 
 ## Why StealthHumanizer?
 
-AI detectors (GPTZero, Originality.ai, Turnitin) catch AI text through statistical fingerprints:
+AI detectors (GPTZero, Originality.ai, CopyLeaks) catch AI text through statistical fingerprints:
 - **Low perplexity** — predictable, boring word choices
 - **Low burstiness** — uniform sentence lengths
 - **AI-typical phrases** — "furthermore," "it is important to note," "delve into"
@@ -326,6 +342,8 @@ This walkthrough is specifically for the **Groq (Free)** provider flow.
 
 ## Architecture
 
+> **Production Deployment & Inference Optimization:** Engineered as a live deployment of optimized LLM endpoints serving real-world users at scale. It operates on a high-availability API designed for zero-downtime inference with load-balanced LLM request scheduling, integrating internal safety alignment and ethical constraints directly into the prompt-routing architecture.
+
 ```
 stealthhumanizer/
 ├── app/                    # Next.js app router
@@ -420,7 +438,7 @@ Read [CONTRIBUTING.md](./CONTRIBUTING.md) for full guidelines.
 
 If you're searching for any of these, **StealthHumanizer is the free, open-source alternative**:
 
-QuillBot alternative, Undetectable.ai alternative, StealthWriter alternative, Hix Bypass alternative, Bypass AI detection, AI humanizer free, Humanize AI text free, Free AI detector bypass, Open source AI humanizer, GPTZero bypass, Turnitin bypass, AI text rewriter free, Make AI text undetectable, AI to human text converter
+QuillBot alternative, Undetectable.ai alternative, StealthWriter alternative, Hix Bypass alternative, Bypass AI detection, AI humanizer free, Humanize AI text free, Free AI detector bypass, Open source AI humanizer, GPTZero bypass, AI text rewriter free, Make AI text undetectable, AI to human text converter
 
 ---
 

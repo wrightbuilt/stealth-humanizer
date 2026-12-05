@@ -1,6 +1,6 @@
 {
   "name": "stealthhumanizer",
-  "version": "2.4.2",
+  "version": "1.0.0",
   "private": true,
   "files": [
     "dist",
@@ -41,34 +41,39 @@
     "pipeline:q1-ready": "node scripts/papers/complete-ready-pipeline.mjs",
     "pipeline:q1-ready:skip-install": "node scripts/papers/complete-ready-pipeline.mjs --skip-install",
     "test:roadmap": "tsx scripts/tests/roadmap-features.mjs",
+    "test:inversion": "tsx scripts/tests/academic-inversion.test.mjs",
     "screenshot": "node scripts/capture-screenshot.mjs",
     "test:v1-forwarding": "node scripts/tests/v1-forwarding.test.mjs",
     "test:security": "tsx scripts/tests/security-hardening.mjs",
-    "test": "npm run test:roadmap && npm run test:v1-forwarding && npm run test:security && npm run test:cli"
+    "test:unit": "vitest run",
+    "test": "npm run test:unit && npm run test:roadmap && npm run test:v1-forwarding && npm run test:security && npm run test:inversion && npm run test:cli"
   },
   "dependencies": {
-    "dotenv": "^17.4.2",
+    "dotenv": "^18.0.10",
     "jspdf": "^4.2.1",
-    "lucide-react": "^1.21.0",
-    "mammoth": "^1.12.0",
-    "next": "16.2.9",
-    "pdfjs-dist": "^6.0.227",
-    "react": "^19.2.6",
-    "react-dom": "^19.2.6",
-    "recharts": "^3.9.0"
+    "lucide-react": "^1.85.0",
+    "mammoth": "^1.13.0",
+    "next": "16.4.6",
+    "pdfjs-dist": "^6.5.438",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "recharts": "^3.11.3",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "^4.3.1",
-    "@types/node": "^26.0.0",
-    "@types/react": "^19.2.16",
-    "@types/react-dom": "^19.2.3",
-    "autoprefixer": "^10.5.1",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitest/coverage-v8": "^5.1.1",
+    "autoprefixer": "^10.7.1",
     "eslint": "^9.0.0",
-    "eslint-config-next": "^16.2.9",
-    "postcss": "^8.5.15",
-    "tailwindcss": "^4.3.1",
-    "tsx": "^4.22.4",
-    "typescript": "^6.0.2"
+    "eslint-config-next": "^16.4.6",
+    "postcss": "^8.5.25",
+    "tailwindcss": "^4.3.5",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.2",
+    "vitest": "^5.1.1"
   },
   "description": "Free open-source AI text humanizer with style-aware rewriting",
   "license": "MIT",
@@ -88,14 +93,26 @@
     "open-source"
   ],
   "overrides": {
-    "js-yaml": "^4.2.0",
+    "js-yaml": "^4.3.0",
     "esbuild": "^0.28.1",
-    "postcss": "^8.5.15"
+    "postcss": "^8.5.25",
+    "sharp": "^0.35.3",
+    "dompurify": "^3.4.13",
+    "brace-expansion": "1.1.18",
+    "nanoid": "^3.3.18"
+  },
+  "resolutions": {
+    "nanoid": "^3.3.18"
   },
   "pnpm": {
     "overrides": {
-      "esbuild": ">=0.28.1",
-      "js-yaml": ">=4.2.0"
+      "esbuild": "^0.28.1",
+      "js-yaml": "^4.3.0",
+      "postcss": "^8.5.25",
+      "sharp": "^0.35.3",
+      "dompurify": "^3.4.13",
+      "brace-expansion": "1.1.18",
+      "nanoid": "^3.3.18"
     }
   }
 }

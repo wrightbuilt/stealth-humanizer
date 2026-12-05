@@ -30,7 +30,9 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json();
     const { texts, style = 'humanize' } = body;
-    const resolved = resolveProvider(body.model, body.apiKey);
+
+    // Homelab deployment: LiteLLM slots only, server-held key (body apiKey ignored).
+    const resolved = resolveProvider(body.model);
     if (!resolved.ok) return NextResponse.json({ success: false, error: resolved.error }, { status: resolved.status });
     const { model, apiKey } = resolved;
 

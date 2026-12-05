@@ -1,16 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ModelProvider, StylePreset, Intensity } from '@/lib/types';
-import { getSystemPrompt, getSelfCheckPrompt, getCorpusAwareSystemPrompt, LEVEL_PARAMS } from '@/lib/prompts';
+import { getSystemPrompt, getSelfCheckPrompt, getCorpusAwareSystemPrompt } from '@/lib/prompts';
 import { getProvider, isCliOnlyProvider } from '@/lib/providers';
 import { generateWithProvider } from '@/lib/server/providers-runtime';
 import { detectAI } from '@/lib/detector';
-import { postprocess, corpusAwarePostprocess, safeClean, intensityPostprocess } from '@/lib/postprocess';
+import { postprocess, corpusAwarePostprocess, safeClean, intensityPostprocess, scrubAIText } from '@/lib/postprocess';
 import { localRehumanizeSentence, replaceSentencesInText } from '@/lib/rehumanize';
 import { loadStyleModelAsync, loadStyleModel, hasStyleModel } from '@/lib/style-model';
 import { calibrateWithCorpus } from '@/lib/detector';
 import { chainModels } from '@/lib/chain';
-import { humanizeWithRudra } from '@/lib/server/rudra-free';
-import { resolveProvider, isByoEnabled } from '@/lib/server/resolve-provider';
+import { humanizeWithRudra, isRudraHumanizerConfigured } from '@/lib/server/rudra-free';
+import { runAcademicInversion } from '@/lib/academic-inversion';
+import { resolveProvider, resolveChain } from '@/lib/server/resolve-provider';
+import { applyHumanizeTransforms } from '@/lib/humanize-transforms';
 import {
   appendAuditLog,
   applyRewriteRegressionGuard,
@@ -24,6 +26,13 @@ import { countWords, chunkText } from '@/lib/storage';
 import { buildSentenceResults } from '@/lib/text-utils';
 import { assessSemanticFidelity } from '@/lib/semantic-fidelity';
 import { estimateRunCost } from '@/lib/observability';
+import {
+  createRequestId,
+  humanizeSchema,
+  logRequestError,
+  parseJsonBody,
+  validationError,
+} from '@/lib/validation';
 
 const MAX_BATCH_SIZE = 20;
 
@@ -64,6 +73,15 @@ async function llmSelfCheck(
 export const maxDuration = 120;
 
 export async function POST(request: NextRequest) {
+  const parsedRequest = await parseJsonBody(request, humanizeSchema);
+  if (!parsedRequest.ok) {
+    logRequestError(parsedRequest.requestId, parsedRequest.code, parsedRequest.message);
+    return NextResponse.json(
+      validationError(parsedRequest.code, parsedRequest.message, parsedRequest.requestId),
+      { status: parsedRequest.status },
+    );
+  }
+  const requestId = createRequestId();
   try {
     const startedAt = Date.now();
 
@@ -72,52 +90,58 @@ export async function POST(request: NextRequest) {
     const rateLimit = checkRateLimit(ip);
     if (!rateLimit.allowed) {
       return NextResponse.json(
-        { error: 'Rate limit exceeded. Please try again later.' },
+        validationError('rate_limited', 'Rate limit exceeded. Please try again later.', requestId),
         { status: 429 },
       );
     }
 
-    // Body size guard
-    const contentLength = parseInt(request.headers.get('content-length') || '0', 10);
-    if (contentLength > 2_000_000) {
-      return NextResponse.json({ success: false, error: 'Request body too large.' }, { status: 413 });
-    }
-
-    const body = await request.json();
     const {
-      text, style,
+      text, style, model: requestedModel,
       targetScore, language, writingSample,
-      postprocess: enablePostprocess = true,
+            postprocess: enablePostprocess = true,
+      chainModels: requestedChain = [],
       batchTexts = [],
       freezeWords = '',
       synonymIntensity = 15,
       intensity: requestIntensity,
-    } = body;
-
-    const resolved = resolveProvider(body.model, body.apiKey);
-    if (!resolved.ok) return NextResponse.json({ success: false, error: resolved.error }, { status: resolved.status });
-    const { model, apiKey } = resolved;
-
-    // Chain mode (Layer 3, F1) is honored ONLY in BYO mode; in the locked demo it
-    // would bypass the single-provider posture, so force it empty there. Even in
-    // BYO, CLI-only providers (claude-code/codex) are filtered out (F10) — they
-    // must never reach the server-side chain runtime via the web API.
-    const chainModelIds: ModelProvider[] = isByoEnabled() && Array.isArray(body.chainModels)
-      ? (body.chainModels as ModelProvider[]).filter((id) => !isCliOnlyProvider(id))
-      : [];
-    const extraApiKeys: Record<string, string> = isByoEnabled() && body.apiKeys ? body.apiKeys : {};
+      engine,
+    } = parsedRequest.data;
 
     // Resolve intensity: explicit request wins; else 'stealth' style defaults to
     // aggressive, everything else to light (preserves prior behaviour).
-    const intensity: Intensity = ['light', 'medium', 'aggressive', 'ninja'].includes(requestIntensity)
+    const intensity: Intensity = typeof requestIntensity === 'string' && ['light', 'medium', 'aggressive', 'ninja'].includes(requestIntensity)
       ? (requestIntensity as Intensity)
       : (style === 'stealth' ? 'aggressive' : 'light');
 
-    if (!text) return NextResponse.json({ success: false, error: 'Missing required fields' }, { status: 400 });
-    const isRudraFree = false; // rudra-free not selectable; retained so downstream branches compile
-    if (countWords(text) > 10000) return NextResponse.json({ success: false, error: 'Exceeds 10,000 word limit' }, { status: 400 });
+    // Homelab deployment: LiteLLM slots only, server-held key (body apiKey/apiKeys ignored).
+    const resolved = resolveProvider(requestedModel);
+    if (!resolved.ok) return NextResponse.json(validationError(resolved.status === 400 ? 'invalid_input' : 'internal', resolved.error, requestId), { status: resolved.status });
+    const resolvedChain = resolveChain(requestedChain);
+    if (!resolvedChain.ok) return NextResponse.json(validationError('invalid_input', resolvedChain.error, requestId), { status: resolvedChain.status });
+    const { model, apiKey } = resolved;
+    const chainModelIds = resolvedChain.models;
+    const extraApiKeys: Record<string, string> = Object.fromEntries(chainModelIds.map((id) => [id, apiKey]));
+    const resolvedStyle = (style || 'humanize') as StylePreset;
+    const resolvedApiKey = apiKey;
+    if (!text) return NextResponse.json(validationError('invalid_input', 'Missing required fields', requestId), { status: 400 });
+    // "Rudra's Free Usage Model" and "Stealth Pro Academic" need no client apiKey —
+    // they are pre-configured. Skip all the provider/cli/apiKey checks.
+    const isRudraFree = model === 'rudra-free';
+    const isProAcademic = model === 'pro-academic';
+    if (!isRudraFree && !isProAcademic && !apiKey) return NextResponse.json(validationError('invalid_input', 'Missing required fields', requestId), { status: 400 });
+    // Reject CLI-only runners on the primary model AND anywhere in the chain —
+    // chainModels flows through lib/chain into the CLI-capable runtime, so an
+    // unguarded chain entry would otherwise spawn the server's local CLI.
+    const cliOnlyRequested = [model, ...(Array.isArray(chainModelIds) ? chainModelIds : [])]
+      .find((id) => isCliOnlyProvider(id as ModelProvider));
+    if (cliOnlyRequested) return NextResponse.json(validationError('invalid_input', `Provider "${cliOnlyRequested}" is a local CLI runner and is not available over the web API. Use the stealthhumanizer CLI.`, requestId), { status: 400 });
+    if (isRudraFree && !isRudraHumanizerConfigured()) {
+      logRequestError(requestId, 'internal', "Rudra's Free Usage Model is not configured on this deployment.");
+      return NextResponse.json(validationError('internal', "Rudra's Free Usage Model is not configured on this deployment. Set RUDRA_HUMANIZER_API_KEY or pick a different provider.", requestId), { status: 503 });
+    }
+    if (countWords(text) > 10000) return NextResponse.json(validationError('invalid_input', 'Exceeds 10,000 word limit', requestId), { status: 400 });
     if (Array.isArray(batchTexts) && batchTexts.length > MAX_BATCH_SIZE) {
-      return NextResponse.json({ success: false, error: `Batch size exceeds limit (${MAX_BATCH_SIZE}).` }, { status: 400 });
+      return NextResponse.json(validationError('invalid_input', `Batch size exceeds limit (${MAX_BATCH_SIZE}).`, requestId), { status: 400 });
     }
 
     const safety = enforceSafetyPolicy(text);
@@ -126,6 +150,8 @@ export async function POST(request: NextRequest) {
         {
           success: false,
           error: 'Request blocked by safety policy.',
+          code: 'invalid_input',
+          requestId,
           reasons: safety.reasons,
           safeUseGuidance: safety.safeUseGuidance,
         },
@@ -146,13 +172,13 @@ export async function POST(request: NextRequest) {
     // Higher intensity -> higher temperature for higher perplexity (less
     // predictable = harder to detect).
     const params = intensity === 'ninja'
-      ? { temperature: 0.85, topP: 0.97 }
-      : (intensity === 'aggressive' || style === 'stealth')
-        ? { temperature: 0.8, topP: 0.95 }
-        : { temperature: 0.5, topP: 0.90 };
+      ? { temperature: 0.95, topP: 0.95 }
+      : (intensity === 'aggressive' || resolvedStyle === 'stealth')
+        ? { temperature: 0.92, topP: 0.95 }
+        : { temperature: 0.88, topP: 0.95 };
     const systemPrompt = useCorpus
-      ? getCorpusAwareSystemPrompt(style, writingSample, undefined, language, freezeWords)
-      : getSystemPrompt(style, writingSample, language, freezeWords);
+      ? getCorpusAwareSystemPrompt(resolvedStyle, writingSample, undefined, language, freezeWords)
+      : getSystemPrompt(resolvedStyle, writingSample, language, freezeWords);
     const providerInfo = getProvider(model);
     const modelId = providerInfo?.defaultModel || model;
 
@@ -165,11 +191,14 @@ export async function POST(request: NextRequest) {
           const chunks = chunkText(batchInput, 2500);
           let rewritten = '';
           if (isRudraFree) {
-            const r = await humanizeWithRudra(batchInput);
+            const r = await humanizeWithRudra(batchInput, engine, resolvedStyle);
+            rewritten = r.text;
+          } else if (isProAcademic) {
+            const r = await runAcademicInversion(batchInput, { style: resolvedStyle });
             rewritten = r.text;
           } else {
             for (let j = 0; j < chunks.length; j++) {
-              const out = await generateWithProvider(model, apiKey, systemPrompt, chunks[j], {
+              const out = await generateWithProvider(model, resolvedApiKey, systemPrompt, chunks[j], {
                 model: modelId,
                 temperature: params.temperature,
                 topP: params.topP,
@@ -177,7 +206,12 @@ export async function POST(request: NextRequest) {
               rewritten += (j > 0 ? '\n\n' : '') + out;
             }
           }
-          const final = enablePostprocess ? postprocess(rewritten, { light: true, style: style as any, synonymIntensity }) : rewritten;
+          // Same bypass as the single-text path: rudra-free and pro-academic
+          // outputs are already clean — the synonym/corpus layers damage them.
+          const postprocessed = (!isRudraFree && !isProAcademic && enablePostprocess)
+            ? postprocess(rewritten, { light: true, style: resolvedStyle as any, synonymIntensity })
+            : rewritten;
+          const final = scrubAIText(postprocessed);
           const detection = detectAI(final);
           const confidenceReport = buildConfidenceReport(detection.score);
           const runtimeModelScore = await scoreHumanLikeness(final);
@@ -206,7 +240,8 @@ export async function POST(request: NextRequest) {
 
             const target = targetScore || 80;
     void target;
-    const chunks = chunkText(text, 2500);
+    const chunkSize = model === 'groq' ? 1800 : 2500;
+    const chunks = chunkText(text, chunkSize);
 
     // Language note for non-English/non-Chinese text (Chinese is handled by getSystemPrompt)
     let langNote = '';
@@ -214,17 +249,21 @@ export async function POST(request: NextRequest) {
       langNote = '\n\nIMPORTANT: The text is in a language other than English. Rewrite it in the SAME language. Do NOT translate.';
     }
 
-    // ==================== LAYER 1: LLM Rewrite (or Rudra Free proxy) ====================
+    // ==================== LAYER 1: LLM Rewrite (or Rudra Free / Pro Academic) ====================
     let humanizedText = '';
     if (isRudraFree) {
       // Rudra's hosted model takes the whole text in one shot — no chunking,
       // no system prompt. The model is purpose-built for humanization.
-      const rudraResult = await humanizeWithRudra(text);
+      const rudraResult = await humanizeWithRudra(text, engine, resolvedStyle);
       humanizedText = rudraResult.text;
+    } else if (isProAcademic) {
+      // Pro Academic runs zero-load multi-hop syntactic inversion with citation/math protection.
+      const invResult = await runAcademicInversion(text, { style: resolvedStyle });
+      humanizedText = invResult.text;
     } else {
       for (let i = 0; i < chunks.length; i++) {
         const chunkPrompt = chunks[i] + langNote;
-        const result = await generateWithProvider(model, apiKey, systemPrompt, chunkPrompt, {
+        const result = await generateWithProvider(model, resolvedApiKey, systemPrompt, chunkPrompt, {
           model: modelId,
           temperature: params.temperature,
           topP: params.topP,
@@ -236,14 +275,15 @@ export async function POST(request: NextRequest) {
     let passes = 1;
     let currentText = humanizedText;
 
-    // Rudra's Free Usage Model: gemma3:4b already produces natural, faithful
-    // rewrites via the humanize system prompt on the Oracle side. The full
-    // postprocessing pipeline (corpus swaps, synonym replacement, intensity
-    // rewrites, ninja surgical edits) was designed for weaker LLM outputs and
-    // actively degrades gemma's text — running it would mangle contractions,
-    // re-introduce AI fingerprints, and shorten the output. Bypass every
-    // post-LLM layer for Rudra and let the API output stand on its own.
-    if (!isRudraFree) {
+    // Rudra's Free Usage Model and Stealth Pro Academic: both engines already
+    // produce clean, register-aware output on their own (gemma via the Oracle
+    // humanize prompt; inversion via its own cliche scrub + grammar gate).
+    // The full postprocessing pipeline (corpus swaps, synonym replacement,
+    // intensity rewrites, ninja surgical edits) was designed for weaker LLM
+    // outputs and actively degrades their text — running it would mangle
+    // contractions, re-introduce AI fingerprints, and shorten the output.
+    // Bypass every post-LLM layer for both and let the output stand as-is.
+    if (!isRudraFree && !isProAcademic) {
       // ==================== LAYER 2: Post-Processing ====================
       // Always apply corpus-aware post-processing if model is loaded
       if (useCorpus) {
@@ -252,13 +292,13 @@ export async function POST(request: NextRequest) {
       // Also apply regular post-processing if toggled on (ALWAYS light mode to
       // prevent destructive transformations like reordering/randomization)
       if (enablePostprocess) {
-        currentText = postprocess(currentText, { light: true, style: style as any, synonymIntensity });
+        currentText = postprocess(currentText, { light: true, style: resolvedStyle as any, synonymIntensity });
       }
 
       // ==================== LAYER 3: Multi-Model Chain ====================
       if (chainModelIds && chainModelIds.length > 0) {
         // Build chain config from provided model IDs and API keys
-        const allApiKeys = { ...extraApiKeys, [model]: apiKey };
+        const allApiKeys = { ...extraApiKeys, [model]: apiKey || '' };
         const chainConfig = chainModelIds
           .filter((id: string) => allApiKeys[id])
           .map((id: string) => ({
@@ -270,7 +310,7 @@ export async function POST(request: NextRequest) {
           const chainResult = await chainModels({
             text: currentText,
             chainModels: chainConfig,
-            style: style as StylePreset,
+            style: resolvedStyle,
           });
           currentText = chainResult.text;
           passes += chainResult.passes.length;
@@ -309,7 +349,7 @@ export async function POST(request: NextRequest) {
 
           // Apply light post-processing after each self-check fix
           if (enablePostprocess) {
-            currentText = postprocess(currentText, { light: true, style: style as any });
+            currentText = postprocess(currentText, { light: true, style: resolvedStyle as any });
           }
         } catch { break; }
       }
@@ -324,6 +364,11 @@ export async function POST(request: NextRequest) {
     // hurts the detector score.
     let finalText: string;
     if (isRudraFree) {
+      finalText = currentText;
+    } else if (isProAcademic) {
+      // The inversion engine already de-clichés and grammar-gates its output
+      // internally. scrubAIText's de-pronoun transforms and intensity
+      // rewrites would re-mangle academic register on top of a clean result.
       finalText = currentText;
     } else {
       const guard = applyRewriteRegressionGuard({
@@ -343,7 +388,7 @@ export async function POST(request: NextRequest) {
       });
       finalText = guard.text;
       // Intensity-driven anti-detector pass (after the guard so it is never reverted).
-      finalText = intensityPostprocess(finalText, intensity, { style: style as any });
+      finalText = intensityPostprocess(finalText, intensity, { style: resolvedStyle as any });
 
       // Ninja: surgically rewrite ONLY the lowest-scoring sentences using the
       // OFFLINE local rehumanizer (no extra LLM pass -> no added fingerprints).
@@ -355,13 +400,24 @@ export async function POST(request: NextRequest) {
           .slice(0, 3)
           .filter((s) => s.score < 55 && s.text && s.text.trim().length > 20);
         const replacements = worst
-          .map((s) => ({ original: s.text, replacement: localRehumanizeSentence(s.text) }))
+          .map((s) => ({ original: s.text, replacement: localRehumanizeSentence(s.text, 0, { style: resolvedStyle }) }))
           .filter((r) => r.replacement && r.replacement.trim() !== r.original.trim());
         if (replacements.length > 0) {
           finalText = replaceSentencesInText(finalText, replacements);
-          finalText = intensityPostprocess(finalText, 'aggressive', { style: style as any });
+          finalText = intensityPostprocess(finalText, 'aggressive', { style: resolvedStyle as any });
         }
       }
+      finalText = scrubAIText(finalText);
+    }
+
+    // GUARANTEED NON-ZERO TRANSFORMATION GUARD:
+    // If for any reason (e.g. a translation pivot cycled back to identical
+    // English words, or an upstream provider returned verbatim input) the
+    // text was NOT changed, apply the shared register-aware deterministic
+    // pass. It changes the text through grammar-gated transforms only —
+    // never through the synonym-swap cascade that previously mangled prose.
+    if (finalText.trim().toLowerCase() === text.trim().toLowerCase()) {
+      finalText = applyHumanizeTransforms(finalText, { style: resolvedStyle });
     }
     const finalDetection = detectAI(finalText);
     const confidenceReport = buildConfidenceReport(finalDetection.score);
@@ -379,7 +435,7 @@ export async function POST(request: NextRequest) {
       sentences, fullText: finalText, model, modelName: providerInfo?.name || model,
       wordCount: { input: countWords(text), output: countWords(finalText) },
       timestamp: Date.now(), passes, finalScore: finalDetection.score,
-      options: { style, language },
+      options: { style: resolvedStyle, language },
       confidenceReport,
       runtimeModelScore,
       semanticFidelity,
@@ -391,7 +447,7 @@ export async function POST(request: NextRequest) {
       },
       fallbackBehavior: {
         used: false,
-        reason: isRudraFree ? 'skipped (rudra-free: no postprocessing)' : 'not needed',
+        reason: (isRudraFree || isProAcademic) ? 'skipped (pre-configured model: no postprocessing)' : 'not needed',
       },
       provenanceDisclosure: {
         source: 'user-provided-input',
@@ -418,10 +474,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ success: true, ...responsePayload });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Internal error';
-    // Surface actionable errors verbatim (timeouts, 502s from upstream, config
-    // issues) — these are user-relevant. Stack traces stay hidden.
-    const isActionable = /timeout|timed out|unreachable|502|503|504|Rudra|upstream|preconfigured/i.test(message);
-    const safe = isActionable ? message : 'Internal error';
-    return NextResponse.json({ success: false, error: safe }, { status: 500 });
+    logRequestError(requestId, 'internal', message);
+    return NextResponse.json(validationError('internal', process.env.NODE_ENV === 'development' ? message : 'Internal error', requestId), { status: 500 });
   }
 }

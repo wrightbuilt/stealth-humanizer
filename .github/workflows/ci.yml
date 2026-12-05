@@ -1,102 +1,66 @@
 name: CI
+# One workflow for the homelab fork:
+#   pull_request -> check + image build/smoke/Trivy (no push)
+#   push to main -> same, then push ghcr.io/wrightbuilt/stealth-humanizer:{edge,sha-<commit>}
+#   push tag vX.Y.Z -> same, then push :X.Y.Z and :sha-<commit>, and create the
+#                      GitHub release recording the image index digest.
+# Release = push a tag that matches package.json's version (e.g. v1.0.0).
 on:
   pull_request:
   push:
     branches: [main]
+    tags: ['v*.*.*']
 permissions:
   contents: read
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  IMAGE: ghcr.io/wrightbuilt/stealth-humanizer
 
 jobs:
   check:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a # v4.2.0
         with:
           node-version: 22
           cache: npm
+      - name: Tag matches package.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          want="v$(node -p 'require("./package.json").version')"
+          test "$GITHUB_REF_NAME" = "$want" || { echo "::error::tag $GITHUB_REF_NAME != package.json $want"; exit 1; }
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npm run lint
-      - run: npm run test
+      - run: npm test
+      - run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: 1
 
-  image-pr:
+  image:
     needs: check
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-      - name: Build (load to local engine)
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
-        with:
-          context: .
-          file: Dockerfile
-          platforms: linux/amd64
-          load: true
-          tags: stealth-humanizer:ci
-          cache-from: type=gha,scope=stealth-humanizer
-          cache-to: type=gha,mode=max,scope=stealth-humanizer
-      - name: Smoke test
-        run: |
-          docker rm -f sh-smoke 2>/dev/null || true
-          docker run -d --name sh-smoke -p 3000:3000 \
-            -e STEALTHHUMANIZER_PROVIDER=openai \
-            -e STEALTHHUMANIZER_PROVIDER_API_KEY=dummy \
-            stealth-humanizer:ci
-          for i in $(seq 1 30); do
-            curl -fsS localhost:3000/api/healthz >/dev/null && break
-            [ "$i" -eq 30 ] && { echo "::error::container never became healthy after 30s"; docker logs sh-smoke; docker rm -f sh-smoke; exit 1; }
-            sleep 1
-          done
-          h=$(curl -s -o /dev/null -w '%{http_code}' localhost:3000/api/healthz)
-          r=$(curl -s -o /dev/null -w '%{http_code}' localhost:3000/)
-          docker rm -f sh-smoke
-          echo "healthz=$h root=$r"
-          test "$h" = "200" || { echo "::error::/api/healthz expected 200, got $h"; exit 1; }
-          test "$r" = "200" || { echo "::error::/ expected 200, got $r"; exit 1; }
-      - name: Trivy scan (gate on fixable CRITICAL,HIGH)
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: stealth-humanizer:ci
-          format: table
-          exit-code: "1"
-          severity: CRITICAL,HIGH
-          ignore-unfixed: true
-          vuln-type: os,library
-
-  image-push:
-    needs: check
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-      - name: Log in to GHCR
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Docker metadata
         id: meta
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
-          images: ghcr.io/wrightbuilt/stealth-humanizer
+          images: ${{ env.IMAGE }}
           tags: |
             type=edge,branch=main
+            type=semver,pattern={{version}}
             type=sha,prefix=sha-,format=long
       - name: Build (load to local engine)
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
@@ -108,10 +72,10 @@ jobs:
           tags: stealth-humanizer:ci
           cache-from: type=gha,scope=stealth-humanizer
           cache-to: type=gha,mode=max,scope=stealth-humanizer
-      - name: Smoke test
+      - name: Smoke test (health, page, LiteLLM-only lock)
         run: |
           docker rm -f sh-smoke 2>/dev/null || true
-          docker run -d --name sh-smoke -p 3000:3000 \
+          docker run -d --name sh-smoke -p 3000:3000 --read-only --tmpfs /tmp \
             -e STEALTHHUMANIZER_PROVIDER=openai \
             -e STEALTHHUMANIZER_PROVIDER_API_KEY=dummy \
             stealth-humanizer:ci
@@ -121,9 +85,15 @@ jobs:
             sleep 1
           done
           h=$(curl -s -o /dev/null -w '%{http_code}' localhost:3000/api/healthz)
+          r=$(curl -s -o /dev/null -w '%{http_code}' localhost:3000/)
+          x=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+            -d '{"text":"Smoke test text for the lock.","model":"rudra-free"}' localhost:3000/api/humanize)
           docker rm -f sh-smoke
+          echo "healthz=$h root=$r rudra-free=$x"
           test "$h" = "200" || { echo "::error::/api/healthz expected 200, got $h"; exit 1; }
-      - name: Trivy scan (gate on fixable CRITICAL,HIGH)
+          test "$r" = "200" || { echo "::error::/ expected 200, got $r"; exit 1; }
+          test "$x" = "400" || { echo "::error::rudra-free expected 400, got $x"; exit 1; }
+      - name: Trivy scan of the local build (gate on fixable CRITICAL,HIGH)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: stealth-humanizer:ci
@@ -132,18 +102,72 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           vuln-type: os,library
-      - name: Build + push (provenance + SBOM)
+      - name: Log in to GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Publish exactly the image the gate scanned: push by digest (no tags),
+      # run the Trivy gate on that digest, then attach the tags to it.
+      - name: Build + push by digest (provenance + SBOM)
+        if: github.event_name == 'push'
         id: push
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: Dockerfile
           platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           labels: ${{ steps.meta.outputs.labels }}
           provenance: mode=max
           sbom: true
           cache-from: type=gha,scope=stealth-humanizer
-      - name: Print pushed digest
-        run: echo "digest=${{ steps.push.outputs.digest }}"
+      - name: Trivy scan of the pushed digest (gates tagging)
+        if: github.event_name == 'push'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+          format: table
+          exit-code: "1"
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          vuln-type: os,library
+      - name: Tag the scanned digest
+        if: github.event_name == 'push'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          args=()
+          while IFS= read -r t; do [ -n "$t" ] && args+=(-t "$t"); done <<< "$TAGS"
+          docker buildx imagetools create "${args[@]}" "$IMAGE@$DIGEST"
+          got=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
+          echo "scanned+pushed=$DIGEST registry($VERSION)=$got"
+          test "$got" = "$DIGEST" || { echo "::error::$IMAGE:$VERSION resolves to $got, expected $DIGEST"; exit 1; }
+
+  release:
+    needs: image
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create GitHub release with the image index digest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+          VERSION: ${{ needs.image.outputs.version }}
+        run: |
+          test -n "$DIGEST" || { echo "::error::no image digest"; exit 1; }
+          notes=$(printf '%s\n' \
+            "Container image: \`$IMAGE:$VERSION\`" \
+            "" \
+            "- Index digest: \`$DIGEST\`" \
+            "- Pin: \`$IMAGE@$DIGEST\`" \
+            "- Also tagged: \`$IMAGE:sha-$GITHUB_SHA\`" \
+            "- Commit: $GITHUB_SHA")
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" --notes "$notes" --verify-tag

@@ -13,21 +13,20 @@ globalThis.fetch = async (url, init = {}) => {
     return new Response("not found", { status: 404 });
   }
 
-  if (parsedUrl.hostname === "generativelanguage.googleapis.com") {
+  // Homelab fork: the only reachable upstream is the in-cluster LiteLLM proxy
+  // (OpenAI-compatible chat completions).
+  if (parsedUrl.hostname === "litellm.ai-proxy.svc.cluster.local") {
     const body = typeof init.body === "string" ? JSON.parse(init.body) : {};
-    const prompt = body?.contents?.[0]?.parts?.[0]?.text || "";
+    const prompt = (body?.messages || []).map((m) => m?.content || "").join("\n");
 
     return jsonResponse({
-      candidates: [
+      choices: [
         {
-          content: {
-            parts: [
-              {
-                text: prompt.includes("__PROTECT_")
-                  ? "This rewritten paragraph keeps __PROTECT_0__ intact. It reads naturally now."
-                  : "This rewritten paragraph keeps its meaning intact. It reads naturally now.",
-              },
-            ],
+          message: {
+            role: "assistant",
+            content: prompt.includes("__PROTECT_")
+              ? "This rewritten paragraph keeps __PROTECT_0__ intact. It reads naturally now."
+              : "This rewritten paragraph keeps its meaning intact. It reads naturally now.",
           },
         },
       ],

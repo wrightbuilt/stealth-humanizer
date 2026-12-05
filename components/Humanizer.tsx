@@ -11,13 +11,13 @@ import { StylePreset, HumanizationResult, ModelProvider, SentenceDetectionResult
 import { SAMPLE_AI_TEXT, SAMPLE_TECHNICAL_TEXT } from '@/lib/prompts';
 import { detectAI } from '@/lib/detector';
 import { getReadabilityLabel } from '@/lib/readability';
-import { countWords, downloadAsTxt, downloadAsDocx, downloadAsMarkdown, getApiKeys } from '@/lib/storage';
+import { countWords, downloadAsTxt, downloadAsDocx, downloadAsMarkdown, getApiKeys, getPreferredModel as loadPreferredModel, setPreferredModel as storePreferredModel } from '@/lib/storage';
 import { buildSentenceResults } from '@/lib/text-utils';
 import { WEB_PROVIDERS as PROVIDERS } from '@/lib/providers';
 import { assessSemanticFidelity } from '@/lib/semantic-fidelity';
 import { localHumanizeText } from '@/lib/local-humanizer';
+import { applyHumanizeTransforms } from '@/lib/humanize-transforms';
 import { BASE_PATH } from '@/lib/base-path';
-import { useAllowByo } from '@/lib/use-allow-byo';
 import { addCostEntry } from '@/lib/cost-tracker';
 import { addObservabilityEvent, estimateRunCost } from '@/lib/observability';
 import { saveHumanizationVersion } from '@/lib/version-history';
@@ -121,12 +121,50 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
   const [enableChain, setEnableChain] = useState(false);
   const [selectedChainModels, setSelectedChainModels] = useState<string[]>([]);
   const [pipelineStep, setPipelineStep] = useState('');
-  // Default provider is the homelab LiteLLM proxy ("openai" id → Gemini Flash
-  // Lite) — pre-configured, no API key needed. Override via
-  // NEXT_PUBLIC_DEFAULT_PROVIDER (e.g. "vllm" for Claude Haiku).
+  // Homelab deployment: PROVIDERS holds only the LiteLLM slots. The default is
+  // NEXT_PUBLIC_DEFAULT_PROVIDER when it names one of them, else the first slot.
+  const configuredDefault = process.env.NEXT_PUBLIC_DEFAULT_PROVIDER as ModelProvider | undefined;
   const DEFAULT_PROVIDER: ModelProvider =
-    ((process.env.NEXT_PUBLIC_DEFAULT_PROVIDER as ModelProvider | undefined) || 'openai');
+    configuredDefault && PROVIDERS.some((p) => p.id === configuredDefault)
+      ? configuredDefault
+      : PROVIDERS[0].id;
   const [preferredModel, setPreferredModel] = useState<ModelProvider>(DEFAULT_PROVIDER);
+  // Persist the selection so a user who picked their own provider (e.g. Gemini)
+  // keeps it across reloads — otherwise the site silently falls back to the
+  // default free model while their key sits unused (GitHub issue #272).
+  useEffect(() => {
+    const saved = loadPreferredModel();
+    if (saved && PROVIDERS.some((p) => p.id === saved)) setPreferredModel(saved as ModelProvider);
+  }, []);
+  const updatePreferredModel = (m: ModelProvider) => {
+    setPreferredModel(m);
+    storePreferredModel(m);
+  };
+  const [freeEngine, setFreeEngine] = useState<'professional' | 'academic' | 'casual' | 'stealth'>('stealth');
+  useEffect(() => {
+    try {
+      const savedEngine = localStorage.getItem('stealth_free_engine');
+      if (savedEngine === 'professional' || savedEngine === 'academic' || savedEngine === 'casual' || savedEngine === 'stealth') {
+        setFreeEngine(savedEngine);
+      }
+    } catch { /* ignore */ }
+  }, []);
+  const updateFreeEngine = (engine: 'professional' | 'academic' | 'casual' | 'stealth') => {
+    setFreeEngine(engine);
+    try {
+      localStorage.setItem('stealth_free_engine', engine);
+    } catch { /* ignore */ }
+  };
+  // Live elapsed-seconds counter while a humanization runs — a long LLM call
+  // with a frozen status line reads as "hung" to users (GitHub issues #272/#257).
+  const [elapsedSec, setElapsedSec] = useState(0);
+  useEffect(() => {
+    if (!loading) return;
+    const started = Date.now();
+    setElapsedSec(0);
+    const timer = setInterval(() => setElapsedSec(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [loading]);
   const [intensity, setIntensity] = useState<Intensity>('medium');
 
   // Comparison chart visibility (Phase 4)
@@ -141,14 +179,7 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
   // Roadmap features
   const [privacyMode, setPrivacyMode] = useState(false);
 
-  // Mode-aware client (locked demo vs BYO eval) — see lib/use-allow-byo.ts.
-  const allowByo = useAllowByo();
-  const visibleProviders = allowByo
-    ? PROVIDERS
-    : PROVIDERS.filter(p => ['openai', 'vllm'].includes(p.id));
-
   const wordCount = countWords(inputText);
-  const hasAnyApiKey = Object.values(getApiKeys()).some(v => v && v.trim().length > 0);
 
   useEffect(() => {
     const queryText = new URLSearchParams(window.location.search).get('text');
@@ -168,34 +199,18 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.key === 'Enter') { e.preventDefault(); handleHumanize(); }
-      if (e.ctrlKey && e.shiftKey && e.key === 'C') { e.preventDefault(); result && handleCopy(); }
+      if (e.ctrlKey && e.shiftKey && e.key === 'C') { e.preventDefault(); if (result) handleCopy(); }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [inputText, result]);
 
-  // Pre-configured providers need no client API key — the server injects the key
-  // from env (homelab LiteLLM: "openai" → Gemini Flash Lite, "vllm" → Claude
-  // Haiku). They can be selected and used before any key is entered.
+  // Homelab deployment: the provider key is held by the server (env), which
+  // ignores any key in the request. The client sends a fixed placeholder so the
+  // upstream "has a key" guards below stay satisfied; no browser keys are used.
   const getApiCredentials = () => {
-    const keys = Object.fromEntries(
-      Object.entries(getApiKeys()).map(([provider, key]) => [provider, key?.trim()])
-    ) as Record<string, string | undefined>;
-    const noKeyProviders: ModelProvider[] = ['openai', 'vllm', 'ollama', 'lm-studio'];
-    const hasKey = (id: string) => !!keys[id]?.trim();
-    let providerId: ModelProvider;
-    if (noKeyProviders.includes(preferredModel)) {
-      providerId = preferredModel;
-    } else if (hasKey(preferredModel)) {
-      providerId = preferredModel;
-    } else {
-      providerId = (Object.keys(keys).find(k => hasKey(k)) || DEFAULT_PROVIDER) as ModelProvider;
-    }
-    const apiKey =
-      noKeyProviders.includes(providerId)
-        ? 'pre-configured'
-        : keys[providerId]?.trim() || undefined;
-    return { providerId, apiKey };
+    const providerId: ModelProvider = PROVIDERS.some(p => p.id === preferredModel) ? preferredModel : DEFAULT_PROVIDER;
+    return { providerId, apiKey: 'pre-configured' };
   };
 
   function buildLocalPrivacyResult(startedAt: number): HumanizationResult {
@@ -253,7 +268,7 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
     }
 
     const { providerId, apiKey } = getApiCredentials();
-    if (!apiKey) { showToast('warning', 'Please add an API key in Settings first, or pick a pre-configured homelab provider.'); return; }
+    if (!apiKey && providerId !== 'rudra-free' && providerId !== 'pro-academic') { showToast('warning', 'Please add an API key in Settings first, pick Rudra’s Free Usage Model, Stealth Pro Academic, or enable Privacy Mode for an offline local rewrite.'); return; }
 
     setLoading(true);
     setResult(null);
@@ -261,25 +276,150 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
     setCorrectedText('');
     setPostDetect(null);
     setPostDetectError(null);
-    setPipelineStep('Step 1: LLM Rewrite...');
+    setPipelineStep('Step 1: LLM Rewrite (typically 15–60s)...');
     setProgress({ pass: 0, max: 2, message: 'Layer 1: LLM Rewrite...' });
 
-    try {
-      // Get all available API keys
-      const allApiKeys = Object.fromEntries(
-        Object.entries(getApiKeys()).map(([provider, key]) => [provider, key?.trim()])
-      );
+    // Rudra's Free Usage Model, DIRECT mode: the browser calls the Oracle VPS
+    // itself, skipping Vercel's 60s function clamp. That lets the server run
+    // best-of-2 samples (130s budget) ranked by its detector ensemble — 2 per
+    // job keeps the free ARM box from all-failing under 2-job contention.
+    // Runs as a background job on the VPS; this UI polls the same-origin
+    // shuttle route so every hop is a fast call (no Vercel 60s clamp, no
+    // cross-origin host in the browser).
+    if (providerId === 'rudra-free') {
+      try {
+        setPipelineStep('Starting neural humanization job…');
+        // The free VPS runs at most 2 jobs at a time; under load the start
+        // call returns "server busy". Running jobs finish in ~60–90s, so a
+        // short retry loop usually lands a slot instead of failing instantly.
+        let startData: any = null;
+        for (let attempt = 1; attempt <= 4; attempt++) {
+          const startResp = await fetch(`${BASE_PATH}/api/humanize-job`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              text: inputText,
+              temperature: 0.85,
+              style: freeEngine || 'stealth',
+              engine: 'human-corpus',
+            }),
+          });
+          startData = await startResp.json().catch(() => ({}));
+          if (startResp.ok && startData?.id) break;
+          const retriable = startResp.status === 429 || startResp.status >= 500 || /busy|429|50\d/i.test(startData?.error || '');
+          if (!retriable || attempt === 4) {
+            throw new Error(
+              /busy/i.test(startData?.error || '')
+                ? 'The free model is busy right now — it runs on a small shared server. Please try again in a minute, or connect your own API key in Settings for instant results.'
+                : startData?.error || `Job start failed (HTTP ${startResp.status})`,
+            );
+          }
+          setPipelineStep(`Free model is busy — waiting for a slot (retry ${attempt}/3)…`);
+          await new Promise((r) => setTimeout(r, 12_000));
+          startData = null;
+        }
+        const jobId: string = startData.id;
 
+        let rd: any = null;
+        const deadline = Date.now() + 260_000;
+        const pollInterval = 3000;
+        let notFoundCount = 0;
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, pollInterval));
+          setPipelineStep('Humanizing with neural rewrite…');
+          // Job ids are server-generated; guard + encode before they land in
+          // a URL (the shuttle route re-validates the id server-side too).
+          if (!/^[\w-]{6,64}$/.test(jobId)) throw new Error('Invalid job id');
+          const stResp = await fetch(`${BASE_PATH}/api/humanize-job?id=${encodeURIComponent(jobId)}`);
+          const stData = await stResp.json().catch(() => ({}));
+          if (stData?.status === 'done') { rd = stData; break; }
+          if (stData?.status === 'error') throw new Error(stData?.error || 'Humanization failed');
+          if (stResp.status === 404 || /not found|unknown job/i.test(stData?.error || '')) {
+            notFoundCount++;
+            if (notFoundCount >= 4) {
+              throw new Error('Humanization job was lost or expired. Please try again.');
+            }
+          } else {
+            notFoundCount = 0;
+          }
+        }
+        if (!rd) throw new Error('Humanization timed out — please try again');
+        const rawFullText: string = rd.humanized || '';
+        // Near-echo guard: calculate word-level lexical overlap.
+        // If the server produced an identical or near-echo rewrite (>85% overlap),
+        // apply the grammar-gated deterministic pass to break AI predictability.
+        const wordsIn = (inputText.toLowerCase().match(/[a-z]{3,}/g) || []);
+        const wordsOut = (rawFullText.toLowerCase().match(/[a-z]{3,}/g) || []);
+        let overlap = 0;
+        if (wordsIn.length > 0 && wordsOut.length > 0) {
+          const setOut = new Set(wordsOut);
+          const common = wordsIn.filter(w => setOut.has(w)).length;
+          overlap = common / Math.max(wordsIn.length, wordsOut.length);
+        }
+        const isEcho = !rawFullText || rawFullText.trim().toLowerCase() === inputText.trim().toLowerCase() || overlap >= 0.92;
+        const fullText: string = isEcho
+          ? applyHumanizeTransforms(rawFullText || inputText, { style })
+          : rawFullText;
+        const det = detectAI(fullText);
+        const sents = buildSentenceResults(inputText, fullText).map((row: any, i: number) => ({
+          original: row.original, humanized: row.humanized, alternatives: [] as string[],
+          index: i, detectionScore: det.sentences[i]?.score,
+        }));
+        const directResult: HumanizationResult = {
+          sentences: sents,
+          fullText,
+          model: 'rudra-free',
+          modelName: "Rudra's Free Usage Model (Neural)",
+          wordCount: { input: countWords(inputText), output: countWords(fullText) },
+          timestamp: Date.now(),
+          passes: 1,
+          finalScore: det.score,
+          options: { style: style as any, language },
+          semanticFidelity: assessSemanticFidelity(inputText, fullText),
+          confidenceReport: { humanLikenessScore: det.score, confidence: Math.max(30, Math.min(95, det.score)), calibrationBand: 'medium' },
+          fallbackBehavior: { used: false, reason: 'not needed' },
+          observability: { latencyMs: rd.elapsed_ms || 0, estimatedCostUsd: 0, streamingAvailable: false, privacyMode: false },
+        } as any;
+        setResult(directResult);
+        saveHumanizationVersion(directResult);
+        setPipelineStep('');
+        setProgress({ pass: 1, max: 1, message: 'Done!' });
+        showToast(det.score >= 70 ? 'success' : 'info', `Score: ${det.score}% human`);
+        setLoading(false);
+        (async () => {
+          try {
+            setPostDetectLoading(true);
+            const r = await fetch(`${BASE_PATH}/api/detect`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: fullText }) });
+            const json = await r.json();
+            if (json?.success) {
+              const dd = json.data;
+              const aiP = typeof dd.aiProbability === 'number' ? dd.aiProbability : dd.score;
+              setPostDetect({ label: aiP >= 0.5 ? 'ai' : 'human', aiProbability: aiP, humanProbability: 1 - aiP, model: dd.model || 'rudra-ensemble', elapsedMs: dd.elapsed_ms || 0, source: 'rudra' });
+            }
+          } catch { /* non-blocking */ } finally { setPostDetectLoading(false); }
+        })();
+      } catch (err: any) {
+        showToast('error', err?.message || 'Direct humanization failed');
+        setLoading(false);
+        setPipelineStep('');
+        setProgress({ pass: 0, max: 0, message: '' });
+      }
+      return;
+    }
+
+    try {
       const response = await fetch(`${BASE_PATH}/api/humanize`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        // Hard client-side bound so the wait is never literally endless — the
+        // server normally answers (or errors) well inside its own budgets.
+        signal: AbortSignal.timeout(170_000),
         body: JSON.stringify({
           text: inputText, style, intensity,
           model: providerId, apiKey, targetScore, language, writingSample,
           maxOutputWords: maxOutputWords || undefined,
           postprocess: enablePostprocess,
           chainModels: enableChain ? selectedChainModels : [],
-          apiKeys: allApiKeys,
         }),
       });
       if (!response.ok) { const err = await response.json().catch(() => ({})); throw new Error(err.error || 'Failed'); }
@@ -369,7 +509,10 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
         }
       })();
     } catch (err: any) {
-      showToast('error', err.message || 'Something went wrong');
+      const msg = err?.name === 'TimeoutError'
+        ? 'Humanization timed out after 170s. Try a shorter text.'
+        : (err.message || 'Something went wrong');
+      showToast('error', msg);
       setLoading(false);
       setProgress({ pass: 0, max: 0, message: '' });
     }
@@ -449,12 +592,17 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
   const handleRehumanize = async () => {
     if (!result) return;
     const { providerId, apiKey } = getApiCredentials();
-    if (!apiKey) { showToast('warning', 'No API key configured'); return; }
+    const effectiveModel = privacyMode ? 'privacy' : providerId;
+    if (!apiKey && effectiveModel !== 'rudra-free' && effectiveModel !== 'pro-academic' && effectiveModel !== 'privacy') {
+      showToast('warning', 'Please add an API key in Settings or use a free provider');
+      return;
+    }
 
     setRehumanizing(true);
     let currentFullText = result.fullText;
     let currentScore = result.finalScore;
     let round = 0;
+    let actualChanges = 0;
     const maxRounds = 3;
 
     try {
@@ -471,23 +619,28 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             flaggedSentences: flagged, style, 
-            model: providerId, apiKey, fullText: currentFullText,
+            model: effectiveModel, apiKey, fullText: currentFullText,
           }),
         });
-        if (!resp.ok) break;
+        if (!resp.ok) {
+          const errData = await resp.json().catch(() => ({}));
+          showToast('error', errData.error || `Server returned ${resp.status}`);
+          break;
+        }
         const data = await resp.json();
 
         const candidateText = data.fullText;
         const newDetection = detectAI(candidateText);
         const newScore = newDetection.score;
         const changed = candidateText.trim() !== currentFullText.trim();
-        if (newScore > currentScore || (newScore === currentScore && changed && data.fallbackUsed)) {
+        if (newScore > currentScore || (newScore === currentScore && changed)) {
           currentFullText = candidateText;
           currentScore = newScore;
+          actualChanges++;
         } else {
           showToast('warning', changed
-            ? `Stopped: round ${round} did not improve the score (${currentScore}% → ${newScore}%).`
-            : `Stopped: round ${round} returned no usable changes.`);
+            ? `Stopped: round ${round} reached best available score (${currentScore}% → ${newScore}%).`
+            : `Stopped: round ${round} returned no further changes.`);
           break;
         }
       }
@@ -505,7 +658,7 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
         ...result,
         sentences,
         fullText: currentFullText,
-        passes: result.passes + round,
+        passes: result.passes + (actualChanges > 0 ? actualChanges : 0),
         finalScore: finalDetection.score,
         semanticFidelity: assessSemanticFidelity(inputText, currentFullText),
         wordCount: { ...result.wordCount, output: countWords(currentFullText) },
@@ -516,12 +669,12 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
       if (finalDetection.score < 90) {
         setShowComparison(true);
       }
-      if (finalDetection.score >= 90) {
-        showToast('success', `🎯 ${finalDetection.score}% human after ${round} round${round > 1 ? 's' : ''}!`);
-      } else if (round >= maxRounds) {
-        showToast('info', `Refined ${round} rounds → ${finalDetection.score}% human (max rounds reached).`);
+      if (actualChanges === 0) {
+        showToast('info', 'No further changes needed — text is already optimized.');
+      } else if (finalDetection.score >= 90) {
+        showToast('success', `🎯 ${finalDetection.score}% human after ${actualChanges} round${actualChanges > 1 ? 's' : ''}!`);
       } else {
-        showToast('success', `Refined ${round} round${round > 1 ? 's' : ''} → ${finalDetection.score}% human.`);
+        showToast('success', `Refined ${actualChanges} round${actualChanges > 1 ? 's' : ''} → ${finalDetection.score}% human.`);
       }
     } catch (err: any) {
       showToast('error', err.message);
@@ -638,23 +791,6 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
 
   return (
     <div className="space-y-6 animate-fade-in-up">
-      {/* API Key Gate */}
-      {!hasAnyApiKey && (
-        <div className="glass-card rounded-xl p-6 border border-accent-500/30 animate-fade-in">
-          <div className="flex flex-col items-center text-center gap-3">
-            <div className="w-14 h-14 rounded-full bg-accent-500/20 flex items-center justify-center">
-              <Keyboard className="w-7 h-7 text-accent-400" />
-            </div>
-            <h3 className="text-lg font-bold text-white">Set Up API Key to Get Started</h3>
-            <p className="text-dark-400 text-sm max-w-md">Choose from 35 free and paid AI providers. Your keys stay in your browser — never sent to our servers.</p>
-            <button onClick={onGoToSettings}
-              className="inline-flex items-center gap-2 px-6 py-2.5 rounded-lg bg-gradient-to-r from-accent-500 to-accent-600 hover:from-accent-600 hover:to-accent-700 text-white font-medium text-sm transition-all shadow-lg shadow-accent-500/25">
-              <Keyboard className="w-4 h-4" /> Go to Settings
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -758,6 +894,102 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
           )}
         </div>
 
+        {/* Model Selection (Always Visible Outside Advanced Options) */}
+        <div>
+          <div className="flex items-center justify-between mb-2">
+            <label className="flex items-center gap-2 text-sm font-medium text-dark-300">
+              <Sparkles className="w-4 h-4 text-accent-400" /> Model Selection
+            </label>
+            <span className="text-xs text-dark-400">
+              {PROVIDERS.find(p => p.id === preferredModel)?.free ? '✨ Pre-configured / Free' : '🔑 Custom Key Required'}
+            </span>
+          </div>
+          <select value={preferredModel} onChange={e => updatePreferredModel(e.target.value as ModelProvider)}
+            className="w-full px-3.5 py-2.5 bg-dark-800 border border-dark-700/60 rounded-lg text-white text-sm focus:outline-none focus:ring-2 focus:ring-accent-500/50">
+            {PROVIDERS.map(p => <option key={p.id} value={p.id}>{p.name}{p.free ? ' (Free)' : ''}</option>)}
+          </select>
+          {(() => {
+            // Issue #272: users saved a provider key (e.g. Gemini) but the
+            // model stayed on the free default, so the key was never used.
+            // Make that state visible instead of silent.
+            if (preferredModel !== 'rudra-free' && preferredModel !== 'pro-academic') return null;
+            const withKeys = Object.entries(getApiKeys())
+              .filter(([id, v]) => (v as string)?.trim() && id !== 'rudra-free' && id !== 'pro-academic' && !['ollama', 'lm-studio', 'vllm'].includes(id))
+              .map(([id]) => PROVIDERS.find(p => p.id === id)?.name || id);
+            if (withKeys.length === 0) return null;
+            return (
+              <p className="text-xs text-amber-400/90 mt-1.5">
+                💡 {withKeys.join(', ')} key saved — select {withKeys.length === 1 ? 'it' : 'one of them'} above to use {withKeys.length === 1 ? 'it' : 'one'}; otherwise the free model runs.
+              </p>
+            );
+          })()}
+
+          {/* Engine Selector for Free Usage Model */}
+          {preferredModel === 'rudra-free' && (
+            <div className="mt-2.5 p-2.5 bg-dark-800/90 border border-dark-700/70 rounded-xl space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-dark-200 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                  Free Humanization Style
+                </span>
+                <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 font-medium border border-emerald-500/20">
+                  ⚡ Oracle VPS · Neural Engine
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <button
+                  type="button"
+                  onClick={() => updateFreeEngine('professional')}
+                  className={`px-3 py-2 rounded-lg text-xs font-medium text-left transition-all ${
+                    freeEngine === 'professional'
+                      ? 'bg-emerald-600/90 text-white shadow-md shadow-emerald-900/30 border border-emerald-400/30'
+                      : 'bg-dark-700/60 text-dark-300 hover:text-white hover:bg-dark-700 border border-transparent'
+                  }`}
+                >
+                  <div className="font-semibold flex items-center gap-1">💼 Professional</div>
+                  <div className="text-[10px] opacity-80 mt-0.5">Executive & clear</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateFreeEngine('academic')}
+                  className={`px-3 py-2 rounded-lg text-xs font-medium text-left transition-all ${
+                    freeEngine === 'academic'
+                      ? 'bg-accent-600/90 text-white shadow-md shadow-accent-900/30 border border-accent-400/30'
+                      : 'bg-dark-700/60 text-dark-300 hover:text-white hover:bg-dark-700 border border-transparent'
+                  }`}
+                >
+                  <div className="font-semibold flex items-center gap-1">🎓 Academic</div>
+                  <div className="text-[10px] opacity-80 mt-0.5">Scholarly research</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateFreeEngine('casual')}
+                  className={`px-3 py-2 rounded-lg text-xs font-medium text-left transition-all ${
+                    freeEngine === 'casual'
+                      ? 'bg-indigo-600/90 text-white shadow-md shadow-indigo-900/30 border border-indigo-400/30'
+                      : 'bg-dark-700/60 text-dark-300 hover:text-white hover:bg-dark-700 border border-transparent'
+                  }`}
+                >
+                  <div className="font-semibold flex items-center gap-1">☕ Casual</div>
+                  <div className="text-[10px] opacity-80 mt-0.5">Conversational</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateFreeEngine('stealth')}
+                  className={`px-3 py-2 rounded-lg text-xs font-medium text-left transition-all ${
+                    freeEngine === 'stealth'
+                      ? 'bg-purple-600/90 text-white shadow-md shadow-purple-900/30 border border-purple-400/30'
+                      : 'bg-dark-700/60 text-dark-300 hover:text-white hover:bg-dark-700 border border-transparent'
+                  }`}
+                >
+                  <div className="font-semibold flex items-center gap-1">🥷 Stealth</div>
+                  <div className="text-[10px] opacity-80 mt-0.5">Max burstiness</div>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* Advanced Options */}
         <div>
           <button onClick={() => setShowAdvanced(!showAdvanced)}
@@ -778,11 +1010,11 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
                 </div>
                 <div>
                   <label className="flex items-center gap-2 text-sm font-medium text-dark-300 mb-2">
-                    <Type className="w-4 h-4 text-accent-400" /> Max Output Words: {maxOutputWords === 0 ? 'Unlimited' : maxOutputWords}
+                    <Type className="w-4 h-4 text-accent-400" /> Max Output Words: {maxOutputWords === 0 ? 'Full length (no cap)' : `Cap at ${maxOutputWords}`}
                   </label>
                   <input type="range" min="0" max="5000" step="100" value={maxOutputWords} onChange={e => setMaxOutputWords(Number(e.target.value))}
                     className="w-full accent-accent-500" />
-                  <div className="flex justify-between text-xs text-dark-500 mt-1"><span>None</span><span>2500</span><span>5000</span></div>
+                  <div className="flex justify-between text-xs text-dark-500 mt-1"><span>No cap — output keeps full input length</span><span>2500</span><span>5000</span></div>
                 </div>
                 <div>
                   <label className="flex items-center gap-2 text-sm font-medium text-dark-300 mb-2">
@@ -791,15 +1023,6 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
                   <select value={language} onChange={e => setLanguage(e.target.value)}
                     className="w-full px-3 py-2 bg-dark-800 border border-dark-700/50 rounded-lg text-white text-sm focus:outline-none focus:ring-2 focus:ring-accent-500/50">
                     {LANGUAGES.map(l => <option key={l.code} value={l.code}>{l.name}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <label className="flex items-center gap-2 text-sm font-medium text-dark-300 mb-2">
-                    <Sparkles className="w-4 h-4 text-accent-400" /> Model Selection
-                  </label>
-                  <select value={preferredModel} onChange={e => setPreferredModel(e.target.value as ModelProvider)}
-                    className="w-full px-3 py-2 bg-dark-800 border border-dark-700/50 rounded-lg text-white text-sm focus:outline-none focus:ring-2 focus:ring-accent-500/50">
-                    {visibleProviders.map(p => <option key={p.id} value={p.id}>{p.name}{p.free ? ' (Free)' : ''}</option>)}
                   </select>
                 </div>
               </div>
@@ -833,77 +1056,70 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
                   </button>
                 </div>
 
-                {/* Multi-Model Chain — BYO-only. In locked mode the server always
-                    forces an empty chain, so the UI must not offer a toggle that
-                    silently does nothing (or prompts for provider keys). */}
-                {allowByo && (
-                  <>
-                    {/* Multi-Model Chain Toggle */}
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <p className="text-sm text-dark-200">Multi-Model Chain</p>
-                        <p className="text-xs text-dark-500">Pass text through multiple AI models to mix fingerprints</p>
-                      </div>
-                      <button
-                        onClick={() => {
-                          const newVal = !enableChain;
-                          setEnableChain(newVal);
-                          // Default to free models when enabling
-                          if (newVal && selectedChainModels.length === 0) {
-                            setSelectedChainModels(['gemini', 'groq']);
-                          }
-                        }}
-                        className={`relative w-11 h-6 rounded-full transition-colors ${enableChain ? 'bg-accent-500' : 'bg-dark-600'}`}
-                      >
-                        <span className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white transition-transform ${enableChain ? 'translate-x-5' : ''}`} />
-                      </button>
-                    </div>
+                {/* Multi-Model Chain Toggle */}
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm text-dark-200">Multi-Model Chain</p>
+                    <p className="text-xs text-dark-500">Pass text through multiple AI models to mix fingerprints</p>
+                  </div>
+                  <button
+                    onClick={() => {
+                      const newVal = !enableChain;
+                      setEnableChain(newVal);
+                      // Default to the offered (LiteLLM) models when enabling
+                      if (newVal && selectedChainModels.length === 0) {
+                        setSelectedChainModels(PROVIDERS.map(p => p.id));
+                      }
+                    }}
+                    className={`relative w-11 h-6 rounded-full transition-colors ${enableChain ? 'bg-accent-500' : 'bg-dark-600'}`}
+                  >
+                    <span className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white transition-transform ${enableChain ? 'translate-x-5' : ''}`} />
+                  </button>
+                </div>
 
-                    {/* Chain Model Selection */}
-                    {enableChain && (
-                      <div className="space-y-2 animate-fade-in">
-                        <p className="text-xs text-dark-400">Select models to chain through (requires API keys in Settings):</p>
-                        <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-                          {PROVIDERS.filter(p => p.free).map(p => (
-                            <label key={p.id} className={`flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer transition-colors text-xs ${
-                              selectedChainModels.includes(p.id)
-                                ? 'bg-accent-500/20 border border-accent-500/50 text-accent-300'
-                                : 'bg-dark-700/30 border border-dark-700/30 text-dark-400 hover:text-dark-200'
-                            }`}>
-                              <input
-                                type="checkbox"
-                                checked={selectedChainModels.includes(p.id)}
-                                onChange={e => {
-                                  if (e.target.checked) {
-                                    setSelectedChainModels(prev => [...prev, p.id]);
-                                  } else {
-                                    setSelectedChainModels(prev => prev.filter(id => id !== p.id));
-                                  }
-                                }}
-                                className="accent-accent-500"
-                              />
-                              <span className="truncate">{p.name}</span>
-                              {p.free && <span className="text-green-400 text-[10px]">FREE</span>}
-                            </label>
-                          ))}
-                        </div>
-                        {selectedChainModels.length > 0 && (
-                          <div className="flex items-center gap-1 text-xs text-dark-400">
-                            <span>Pipeline: LLM Rewrite → Post-Process →</span>
-                            {selectedChainModels.map((id, i) => {
-                              const p = PROVIDERS.find(pr => pr.id === id);
-                              return (
-                                <span key={id}>
-                                  {i > 0 ? ' → ' : ''}{p?.name || id}
-                                </span>
-                              );
-                            })}
-                            <span>→ Polish</span>
-                          </div>
-                        )}
+                {/* Chain Model Selection */}
+                {enableChain && (
+                  <div className="space-y-2 animate-fade-in">
+                    <p className="text-xs text-dark-400">Select models to chain through:</p>
+                    <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+                      {PROVIDERS.filter(p => p.free).map(p => (
+                        <label key={p.id} className={`flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer transition-colors text-xs ${
+                          selectedChainModels.includes(p.id)
+                            ? 'bg-accent-500/20 border border-accent-500/50 text-accent-300'
+                            : 'bg-dark-700/30 border border-dark-700/30 text-dark-400 hover:text-dark-200'
+                        }`}>
+                          <input
+                            type="checkbox"
+                            checked={selectedChainModels.includes(p.id)}
+                            onChange={e => {
+                              if (e.target.checked) {
+                                setSelectedChainModels(prev => [...prev, p.id]);
+                              } else {
+                                setSelectedChainModels(prev => prev.filter(id => id !== p.id));
+                              }
+                            }}
+                            className="accent-accent-500"
+                          />
+                          <span className="truncate">{p.name}</span>
+                          {p.free && <span className="text-green-400 text-[10px]">FREE</span>}
+                        </label>
+                      ))}
+                    </div>
+                    {selectedChainModels.length > 0 && (
+                      <div className="flex items-center gap-1 text-xs text-dark-400">
+                        <span>Pipeline: LLM Rewrite → Post-Process →</span>
+                        {selectedChainModels.map((id, i) => {
+                          const p = PROVIDERS.find(pr => pr.id === id);
+                          return (
+                            <span key={id}>
+                              {i > 0 ? ' → ' : ''}{p?.name || id}
+                            </span>
+                          );
+                        })}
+                        <span>→ Polish</span>
                       </div>
                     )}
-                  </>
+                  </div>
                 )}
 
                 {/* Pipeline Visual */}
@@ -944,7 +1160,7 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
               Recommended: <strong>Humanize</strong> style. Sample text loaded — click Humanize to try it!
             </div>
           )}
-          <div className="flex items-center justify-between mb-2">
+          <div className="flex items-center justify-between mb-1">
             <label className="text-sm font-medium text-dark-300">Input Text</label>
             <div className="flex items-center gap-2">
               <span className={`text-xs ${wordCount > 10000 ? 'text-red-400' : 'text-dark-500'}`}>{wordCount} / 10,000 words</span>
@@ -955,6 +1171,9 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
               <input ref={fileInputRef} type="file" accept=".txt,.docx,.pdf" className="hidden" onChange={e => e.target.files?.[0] && handleFileUpload(e.target.files[0])} />
             </div>
           </div>
+          <p className="text-xs text-dark-500 mb-2">
+            💡 Best results: 40–300 words. Expect ~15–40s for ≤150 words; longer texts take proportionally longer (up to ~2 min).
+          </p>
 
           {/* Drop zone */}
           <div className="perspective-container">
@@ -990,7 +1209,7 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
             <button onClick={handleHumanize} disabled={loading || !inputText.trim()}
               className="w-full flex items-center justify-center gap-2 px-6 py-4 rounded-xl bg-gradient-to-r from-accent-500 to-accent-600 hover:from-accent-400 hover:to-accent-500 text-white font-bold text-lg transition-all shadow-xl shadow-accent-500/20 disabled:opacity-50 disabled:cursor-not-allowed hover-lift hover:shadow-accent-500/40">
               {loading ? (
-                <><RefreshCw className="w-5 h-5 animate-spin" /> {pipelineStep || `${progress.message} (Pass ${progress.pass}/${progress.max})`}</>
+                <><RefreshCw className="w-5 h-5 animate-spin" /> {pipelineStep || `${progress.message} (Pass ${progress.pass}/${progress.max})`}{elapsedSec > 0 ? ` — ${elapsedSec}s elapsed` : ''}</>
               ) : (
                 <><Sparkles className="w-5 h-5" /> Humanize Text</>
               )}
@@ -1190,22 +1409,6 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
                 </button>
               </div>
 
-              {/* Verify online — external detectors, no API key required */}
-              <div className="flex items-center gap-2 flex-wrap text-xs">
-                <span className="text-dark-500">Verify with an external detector:</span>
-                <a href="https://gptzero.me" target="_blank" rel="noopener noreferrer"
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium bg-dark-700/60 text-dark-200 hover:text-white hover:bg-dark-700 border border-dark-600/50 transition-colors">
-                  <Shield className="w-3.5 h-3.5" /> GPTZero
-                </a>
-                <a href="https://zerogpt.com" target="_blank" rel="noopener noreferrer"
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium bg-dark-700/60 text-dark-200 hover:text-white hover:bg-dark-700 border border-dark-600/50 transition-colors">
-                  <Shield className="w-3.5 h-3.5" /> ZeroGPT
-                </a>
-                <a href="https://copyleaks.com/ai-content-detector" target="_blank" rel="noopener noreferrer"
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium bg-dark-700/60 text-dark-200 hover:text-white hover:bg-dark-700 border border-dark-600/50 transition-colors">
-                  <Shield className="w-3.5 h-3.5" /> Copyleaks
-                </a>
-              </div>
             </div>
           </div>
         )}
@@ -1375,7 +1578,7 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
             </h4>
             {postDetect?.source === 'rudra' && (
               <span className="text-[10px] px-2 py-0.5 rounded-full bg-green-500/10 text-green-400 border border-green-500/20">
-                hosted RoBERTa · free
+                {postDetect?.model?.includes('roberta') ? 'hosted RoBERTa · free' : '12-metric detector · free'}
               </span>
             )}
           </div>
