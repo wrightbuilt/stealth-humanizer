@@ -2,7 +2,6 @@
 
 import { useState } from 'react';
 import { Layers, Plus, Trash2, Copy, AlertTriangle, CheckCircle, Loader2 } from 'lucide-react';
-import { getApiKeys } from '@/lib/storage';
 import { WEB_PROVIDERS as PROVIDERS } from '@/lib/providers';
 import { ModelProvider } from '@/lib/types';
 import { BASE_PATH } from '@/lib/base-path';
@@ -72,12 +71,8 @@ export default function BatchHumanizer({ showToast }: BatchHumanizerProps) {
   };
 
   const handleSubmit = async () => {
-    const keys = getApiKeys();
-    const apiKey = keys[model];
-    if (!apiKey) {
-      showToast('error', 'No API key found. Add one in Settings.');
-      return;
-    }
+    // Homelab deployment: the server holds the provider key and ignores this.
+    const apiKey = 'pre-configured';
 
     const nonEmpty = items.filter(i => i.text.trim().length > 0);
     if (nonEmpty.length === 0) {
@@ -153,12 +148,8 @@ export default function BatchHumanizer({ showToast }: BatchHumanizerProps) {
       return;
     }
 
-    const keys = getApiKeys();
-    const apiKey = keys[model];
-    if (!apiKey) {
-      showToast('error', 'No API key found. Add one in Settings.');
-      return;
-    }
+    // Homelab deployment: the server holds the provider key and ignores this.
+    const apiKey = 'pre-configured';
 
     setLoading(true);
 

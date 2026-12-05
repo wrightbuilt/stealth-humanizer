@@ -121,22 +121,20 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
   const [enableChain, setEnableChain] = useState(false);
   const [selectedChainModels, setSelectedChainModels] = useState<string[]>([]);
   const [pipelineStep, setPipelineStep] = useState('');
-  // Default provider on the public Vercel deployment is "Rudra's Free Usage
-  // Model" — pre-configured, no API key needed. Self-hosters can override via
-  // NEXT_PUBLIC_DEFAULT_PROVIDER (e.g. "gemini", "ollama") — the value is only
-  // accepted when it matches a known provider id, never used verbatim.
+  // Homelab deployment: PROVIDERS holds only the LiteLLM slots. The default is
+  // NEXT_PUBLIC_DEFAULT_PROVIDER when it names one of them, else the first slot.
   const configuredDefault = process.env.NEXT_PUBLIC_DEFAULT_PROVIDER as ModelProvider | undefined;
   const DEFAULT_PROVIDER: ModelProvider =
     configuredDefault && PROVIDERS.some((p) => p.id === configuredDefault)
       ? configuredDefault
-      : 'rudra-free';
+      : PROVIDERS[0].id;
   const [preferredModel, setPreferredModel] = useState<ModelProvider>(DEFAULT_PROVIDER);
   // Persist the selection so a user who picked their own provider (e.g. Gemini)
   // keeps it across reloads — otherwise the site silently falls back to the
   // default free model while their key sits unused (GitHub issue #272).
   useEffect(() => {
     const saved = loadPreferredModel();
-    if (saved) setPreferredModel(saved as ModelProvider);
+    if (saved && PROVIDERS.some((p) => p.id === saved)) setPreferredModel(saved as ModelProvider);
   }, []);
   const updatePreferredModel = (m: ModelProvider) => {
     setPreferredModel(m);
@@ -182,7 +180,6 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
   const [privacyMode, setPrivacyMode] = useState(false);
 
   const wordCount = countWords(inputText);
-  const hasAnyApiKey = Object.values(getApiKeys()).some(v => v && v.trim().length > 0);
 
   useEffect(() => {
     const queryText = new URLSearchParams(window.location.search).get('text');
@@ -208,37 +205,12 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
     return () => window.removeEventListener('keydown', handler);
   }, [inputText, result]);
 
-  // Local inference providers (Ollama, LM Studio, vLLM) need no API key — they
-  // run on the server's loopback — so they can be selected and used even before
-  // the user has entered any key. This makes a self-hosted deployment zero-config.
+  // Homelab deployment: the provider key is held by the server (env), which
+  // ignores any key in the request. The client sends a fixed placeholder so the
+  // upstream "has a key" guards below stay satisfied; no browser keys are used.
   const getApiCredentials = () => {
-    const keys = Object.fromEntries(
-      Object.entries(getApiKeys()).map(([provider, key]) => [provider, key?.trim()])
-    ) as Record<string, string | undefined>;
-    const localProviders: ModelProvider[] = ['ollama', 'lm-studio', 'vllm'];
-    const hasKey = (id: string) => !!keys[id]?.trim();
-    let providerId: ModelProvider;
-    // "Rudra's Free Usage Model" and "Stealth Pro Academic" need no client API key —
-    // they are pre-configured. Always allow them as a valid pick.
-    if (preferredModel === 'rudra-free') {
-      providerId = 'rudra-free';
-    } else if (preferredModel === 'pro-academic') {
-      providerId = 'pro-academic';
-    } else if (hasKey(preferredModel)) {
-      providerId = preferredModel;
-    } else if (localProviders.includes(preferredModel)) {
-      providerId = preferredModel;
-    } else {
-      providerId = (Object.keys(keys).find(k => hasKey(k)) || DEFAULT_PROVIDER) as ModelProvider;
-    }
-    const apiKey =
-      keys[providerId]?.trim() ||
-      (providerId === 'rudra-free' || providerId === 'pro-academic'
-        ? 'pre-configured'
-        : localProviders.includes(providerId)
-          ? (PROVIDERS.find(p => p.id === providerId)?.placeholder || 'ollama')
-          : undefined);
-    return { providerId, apiKey };
+    const providerId: ModelProvider = PROVIDERS.some(p => p.id === preferredModel) ? preferredModel : DEFAULT_PROVIDER;
+    return { providerId, apiKey: 'pre-configured' };
   };
 
   function buildLocalPrivacyResult(startedAt: number): HumanizationResult {
@@ -304,7 +276,7 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
     setCorrectedText('');
     setPostDetect(null);
     setPostDetectError(null);
-    setPipelineStep('Step 1: LLM Rewrite (typically 15–60s with your own API key)...');
+    setPipelineStep('Step 1: LLM Rewrite (typically 15–60s)...');
     setProgress({ pass: 0, max: 2, message: 'Layer 1: LLM Rewrite...' });
 
     // Rudra's Free Usage Model, DIRECT mode: the browser calls the Oracle VPS
@@ -436,11 +408,6 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
     }
 
     try {
-      // Get all available API keys
-      const allApiKeys = Object.fromEntries(
-        Object.entries(getApiKeys()).map(([provider, key]) => [provider, key?.trim()])
-      );
-
       const response = await fetch(`${BASE_PATH}/api/humanize`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -453,7 +420,6 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
           maxOutputWords: maxOutputWords || undefined,
           postprocess: enablePostprocess,
           chainModels: enableChain ? selectedChainModels : [],
-          apiKeys: allApiKeys,
         }),
       });
       if (!response.ok) { const err = await response.json().catch(() => ({})); throw new Error(err.error || 'Failed'); }
@@ -544,7 +510,7 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
       })();
     } catch (err: any) {
       const msg = err?.name === 'TimeoutError'
-        ? 'Humanization timed out after 170s. Try a shorter text or Rudra\'s Free Usage Model.'
+        ? 'Humanization timed out after 170s. Try a shorter text.'
         : (err.message || 'Something went wrong');
       showToast('error', msg);
       setLoading(false);
@@ -825,23 +791,6 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
 
   return (
     <div className="space-y-6 animate-fade-in-up">
-      {/* API Key Gate */}
-      {!hasAnyApiKey && (
-        <div className="glass-card rounded-xl p-6 border border-accent-500/30 animate-fade-in">
-          <div className="flex flex-col items-center text-center gap-3">
-            <div className="w-14 h-14 rounded-full bg-accent-500/20 flex items-center justify-center">
-              <Keyboard className="w-7 h-7 text-accent-400" />
-            </div>
-            <h3 className="text-lg font-bold text-white">Set Up API Key to Get Started</h3>
-            <p className="text-dark-400 text-sm max-w-md">Choose from 35 free and paid AI providers. Your keys stay in your browser — never sent to our servers.</p>
-            <button onClick={onGoToSettings}
-              className="inline-flex items-center gap-2 px-6 py-2.5 rounded-lg bg-gradient-to-r from-accent-500 to-accent-600 hover:from-accent-600 hover:to-accent-700 text-white font-medium text-sm transition-all shadow-lg shadow-accent-500/25">
-              <Keyboard className="w-4 h-4" /> Go to Settings
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -1131,7 +1080,7 @@ export default function Humanizer({ showToast, onGoToSettings, isFirstVisit }: H
                 {/* Chain Model Selection */}
                 {enableChain && (
                   <div className="space-y-2 animate-fade-in">
-                    <p className="text-xs text-dark-400">Select models to chain through (requires API keys in Settings):</p>
+                    <p className="text-xs text-dark-400">Select models to chain through:</p>
                     <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
                       {PROVIDERS.filter(p => p.free).map(p => (
                         <label key={p.id} className={`flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer transition-colors text-xs ${

@@ -1,7 +1,6 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import Image from 'next/image';
 import { Sparkles, FileText, ArrowRight, Zap, Shield, Globe, ChevronDown } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import Humanizer from '@/components/Humanizer';
@@ -151,52 +150,6 @@ function TrustBadges() {
   );
 }
 
-function GroqFreeGuide() {
-  const steps = [
-    { num: '1', title: 'Open Settings and clear old keys', desc: 'Go to Settings > Danger Zone > Clear All API Keys (optional reset).', image: '/steps/1.jpg', width: 611, height: 1280 },
-    { num: '2', title: 'Choose Groq (FREE)', desc: 'In Free Providers, select Groq (FREE).', image: '/steps/2.jpg', width: 608, height: 1280 },
-    { num: '3', title: 'Click Get API Key', desc: 'Open Groq provider settings and click Get API Key.', image: '/steps/3.jpg', width: 653, height: 1280 },
-    { num: '4', title: 'Create key in Groq Console', desc: 'Set a key name and expiration preference, then create key.', image: '/steps/4.jpg', width: 659, height: 1280 },
-    { num: '5', title: 'Copy key', desc: 'Copy the generated Groq key immediately.', image: '/steps/5.jpg', width: 661, height: 1280 },
-    { num: '6', title: 'Paste and save in app', desc: 'Paste key into the Groq API key field and press Save.', image: '/steps/6.jpg', width: 657, height: 1280 },
-    { num: '7', title: 'Test key', desc: 'Click Test Key and confirm the key is valid.', image: '/steps/7.jpg', width: 655, height: 1280 },
-    { num: '8', title: 'Keep Groq (FREE) active', desc: 'Return to provider selection and ensure Groq (FREE) is selected.', image: '/steps/8.jpg', width: 606, height: 1280 },
-    { num: '9', title: 'Set humanizer preferences', desc: 'Configure rewrite level, style, tone, target score, and max words.', image: '/steps/9.jpg', width: 656, height: 1280 },
-    { num: '10', title: 'Run the pipeline', desc: 'Paste/upload text and run rewrite > post-process > polish.', image: '/steps/10.jpg', width: 601, height: 1280 },
-    { num: '11', title: 'Review and export', desc: 'Review output, re-humanize if needed, then export.', image: '/steps/11.jpg', width: 608, height: 1280 },
-  ];
-
-  return (
-    <section className="py-20 relative">
-      <div className="container mx-auto px-4 max-w-7xl">
-        <div className="text-center mb-14">
-          <h2 className="text-3xl md:text-4xl font-bold text-white mb-3">Get Started Free in 60 Seconds</h2>
-          <p className="text-dark-400 text-lg">Follow this walkthrough for <strong className="text-dark-200">Groq (Free)</strong> setup</p>
-        </div>
-
-        <div className="grid lg:grid-cols-2 gap-6">
-          {steps.map((step) => (
-            <article key={step.num} className="glass-card rounded-2xl p-5 border border-dark-700/40 hover:border-accent-500/20 hover-lift">
-              <div className="flex items-center gap-3 mb-3">
-                <span className="w-8 h-8 rounded-lg bg-accent-500/15 text-accent-400 flex items-center justify-center text-sm font-bold">{step.num}</span>
-                <h3 className="text-base font-semibold text-white">{step.title}</h3>
-              </div>
-              <p className="text-dark-400 text-sm mb-4">{step.desc}</p>
-              <Image src={step.image} alt={`Groq (Free) step ${step.num}: ${step.title}`} width={step.width} height={step.height} className="w-full h-auto rounded-xl border border-dark-700/40" />
-            </article>
-          ))}
-        </div>
-
-        <div className="glass-card rounded-2xl p-5 mt-8 border border-red-500/30">
-          <p className="text-sm text-dark-200">
-            <strong className="text-red-400">Safety:</strong> Never share API keys in public messages or screenshots. Use <strong>Settings &gt; Danger Zone &gt; Clear All API Keys</strong> to remove saved keys.
-          </p>
-        </div>
-      </div>
-    </section>
-  );
-}
-
 export default function Home() {
   const [activeTab, setActiveTab] = useState<Tab>('humanizer');
   const [theme, setThemeState] = useState<'dark' | 'light'>('dark');
@@ -239,7 +192,6 @@ export default function Home() {
           <main className={`container mx-auto px-4 py-6 max-w-7xl ${isReturningUser ? 'pt-24' : ''}`} id="humanizer-section">
             <Humanizer showToast={showToast} onGoToSettings={() => setActiveTab('settings')} isFirstVisit={!isReturningUser} />
           </main>
-          {!isReturningUser && <GroqFreeGuide />}
           {!isReturningUser && <TrustBadges />}
         </>
       )}
